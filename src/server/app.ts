@@ -2,7 +2,7 @@
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { existsSync } from "node:fs";
-import { bidPack } from "../core/bidpdf";
+import { bidPack, quotation } from "../core/bidpdf";
 import { checks } from "../core/checks";
 import { estimate, estimateCsv, runsCsv, takeoffCsv } from "../core/estimate";
 import { type Project, RiserError } from "../core/model";
@@ -114,7 +114,8 @@ export function createApp(o: AppOptions) {
     return c.json({ ok: true });
   });
   app.post("/api/projects/:id/library", async (c) => {
-    await o.library.write((await storage.load(c.req.param("id"))).project);
+    const { project } = await storage.load(c.req.param("id"));
+    await (c.req.query("only") === "company" ? o.library.company(project) : o.library.write(project));
     return c.json({ ok: true });
   });
   // Tells an open page when its project is changed by something else.
@@ -165,14 +166,15 @@ export function createApp(o: AppOptions) {
   app.post("/api/projects/:id/bid", async (c) => {
     const id = c.req.param("id");
     const { project } = await storage.load(id);
-    const bytes = await bidPack(project, {
+    const client = c.req.query("for") === "client";
+    const bytes = client ? await quotation(project) : await bidPack(project, {
       pdf: async (f) => new Uint8Array(await Bun.file(storage.drawing(id, f)).arrayBuffer()),
       image: async (f, n) => {
         const file = storage.pageImage(id, f, n);
         return existsSync(file) ? new Uint8Array(await Bun.file(file).arrayBuffer()) : null;
       },
     });
-    const name = `${slug([project.number, project.name, project.bid.issue].filter(Boolean).join(" "))} Bid pack.pdf`;
+    const name = `${slug([project.number, project.name, project.bid.issue].filter(Boolean).join(" "))} ${client ? "Quotation" : "Bid pack"}.pdf`;
     try {
       await storage.export(id, name, bytes);
     } catch {

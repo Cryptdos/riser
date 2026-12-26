@@ -88,6 +88,9 @@ export interface DeviceType {
   examples: { sheetId: string; box: Rect }[];
   /** The least likeness taken as the symbol, 0 to 1; unset, worked out from the scores. */
   strictness?: number;
+  /** Its symbol is looked for larger and smaller too, and at any angle. */
+  anySize?: boolean;
+  anyAngle?: boolean;
   points: Point[];
   protocol: string;
   cables: CableRule[];
@@ -192,6 +195,14 @@ export interface Bid {
   runs: boolean;
   points: boolean;
   drawings: boolean;
+  /** The price the client's quotation gives; unset, the estimate's own total. */
+  price?: number;
+  /** How long the price stands, as "30 days". */
+  valid?: string;
+  /** What each device comes to is listed in the client's quotation, though never its price. */
+  counts?: boolean;
+  /** The quotation's payment and other terms. */
+  terms?: string;
 }
 export interface Company {
   name: string;
@@ -201,6 +212,10 @@ export interface Company {
   email: string;
   /** A PNG or JPEG, as a data URL. */
   logo?: string;
+  /** The colour of its headings. */
+  colour?: string;
+  /** Its foot: the company's registered number and address, its VAT number. */
+  foot?: string;
 }
 
 export interface Project {

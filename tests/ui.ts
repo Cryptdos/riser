@@ -220,9 +220,24 @@ try {
       await click(t, "nav button");
       await shot(`tab-${t}`);
     }
+    // The paper: a logo in any format the browser reads, and a price typed over an unfinished estimate.
+    const made = () => pg.waitForFunction(() => [...document.querySelectorAll("button")].some((b) => b.innerText === "Download PDF" && !b.disabled), { timeout: 30000 });
+    await (await pg.$("input[type=file][accept='image/*']"))!.uploadFile(await write("logo.svg", new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="300" height="90"><rect width="90" height="90" fill="#17456b"/><circle cx="180" cy="45" r="40" fill="#e8590c"/></svg>')));
+    await Bun.sleep(500);
+    ok("logo kept as a PNG", (await state()).company.logo?.startsWith("data:image/png;base64,"));
+    ok("told there's no price", await pg.evaluate(() => document.body.innerText.includes("No price yet")));
+    await pg.evaluate(() => { const x = [...document.querySelectorAll("label")].find((l) => l.innerText.startsWith("Price to quote"))!.querySelector("input")!; x.focus(); });
+    await pg.keyboard.type("4950");
+    await pg.keyboard.press("Tab");
+    ok("price typed", (await state()).bid.price, 4950);
+    await click("Make the quotation");
+    await made();
+    await Bun.sleep(1500);
+    await shot("quotation");
+    await click("Detailed pack");
     await click("Make the bid pack");
-    await pg.waitForFunction(() => [...document.querySelectorAll("button")].some((b) => b.innerText === "Download PDF" && !b.disabled), { timeout: 30000 });
-    ok("bid pack made", true);
+    await made();
+    ok("quotation and bid pack made", true);
     // The clash: both change it before either saves.
     await click("Drawings");
     const now = await (await fetch(url)).json() as Project;
@@ -257,6 +272,7 @@ try {
     const p = await state();
     if (p.sheets.length) {
       await click("Bid", "nav button");
+      await click("Detailed pack");
       await click("Make the bid pack");
       await Bun.sleep(3000);
       const r = await fetch(`${root}/api/projects/${await id()}/bid`, { method: "POST" });

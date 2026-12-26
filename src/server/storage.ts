@@ -206,10 +206,16 @@ export class Library {
       return {};
     }
   }
+  /** Only its paper: the company's details and the terms it quotes on. */
+  async company(p: Project): Promise<void> {
+    const was = await this.read();
+    const bid = { ...(was.bid ?? newProject("x").bid), valid: p.bid.valid, terms: p.bid.terms, exclusions: p.bid.exclusions };
+    await writeSafe(this.file, JSON.stringify({ ...was, company: p.company, bid }, null, 1));
+  }
   async write(p: Project): Promise<void> {
     const { types, cables, rates, company, bid } = p;
     // The types without what belongs to this project's own sheets.
-    const keep: Partial<Project> = { types: types.map((t) => ({ ...t, examples: [], strictness: undefined })), cables, rates, company, bid: { ...bid, title: "Controls installation", reference: "", issue: "", to: "", returnBy: "", scope: "" } };
+    const keep: Partial<Project> = { types: types.map((t) => ({ ...t, examples: [], strictness: undefined })), cables, rates, company, bid: { ...bid, title: "Controls installation", reference: "", issue: "", to: "", returnBy: "", scope: "", price: undefined } };
     await writeSafe(this.file, JSON.stringify(keep, null, 1));
   }
 }

@@ -40,12 +40,14 @@
     <button class:on={e.tool === "example"} onclick={() => (e.tool = e.tool === "example" ? "select" : "example")}>+ Example symbol</button>
   </div>
   <p class="muted">
-    {#if t.examples.length}Found turned and mirrored too. Add another example where a shape is drawn another way.{:else}Draw a tight box round one symbol, without its tag, and Riser finds the rest, those with no tag included.{/if}
+    {#if t.examples.length}Found by shape, with or without a tag, turned and mirrored too. Add another example where a shape is drawn another way.{:else}Draw a tight box round one symbol, without its tag, and Riser finds every shape like it. No tags are needed.{/if}
   </p>
   {#if t.examples.length}
     <label class="field">How alike: {t.strictness === undefined ? "worked out from the results" : `${Math.round(t.strictness * 100)}% or more`}
-      <span class="row"><input class="grow" type="range" min="0.5" max="0.98" step="0.01" value={t.strictness ?? 0.65} onchange={(ev) => set((t) => (t.strictness = Number(ev.currentTarget.value)))} />{#if t.strictness !== undefined}<button class="small" onclick={() => set((t) => delete t.strictness)}>Auto</button>{/if}</span>
+      <span class="row"><input class="grow" type="range" min="0.5" max="0.98" step="0.01" value={t.strictness ?? 0.65} disabled={!!e.busy} onchange={(ev) => { set((t) => (t.strictness = Number(ev.currentTarget.value))); void e.find([e.sheetId]); }} />{#if t.strictness !== undefined}<button class="small" disabled={!!e.busy} onclick={() => { set((t) => delete t.strictness); void e.find([e.sheetId]); }}>Auto</button>{/if}</span>
     </label>
+    <label class="tick"><input type="checkbox" checked={!!t.anySize} onchange={(ev) => set((t) => (t.anySize = ev.currentTarget.checked))} />Larger and smaller too<span class="muted">, slower</span></label>
+    <label class="tick"><input type="checkbox" checked={!!t.anyAngle} onchange={(ev) => set((t) => (t.anyAngle = ev.currentTarget.checked))} />At any angle<span class="muted">, slower</span></label>
   {/if}
   <div class="row wrap">
     <button class="primary" disabled={!!e.busy || (!t.pattern && !t.examples.length)} onclick={() => e.find([e.sheetId])}>Find on this sheet</button>

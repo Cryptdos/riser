@@ -11,13 +11,15 @@ The program isn't signed, so Windows may ask before running it the first time.
 ## A job from start to finish
 
 1. **Drawings.** Drop the PDFs in. Riser reads each sheet's number, title, revision and stated scale, and keeps the register. A new revision replaces the old sheet: what moved is followed, what's gone is flagged, and what's new is suggested.
-2. **Takeoff.** Riser lists the families of tags on the sheet (`VAV-*`, `FCU-*`, `T`). *Take off* suggests every one. Draw a tight box round one symbol and it finds the rest, turned and mirrored too, and flags symbols with no tag and tags with no symbol. Nothing counts until you adopt it: **A** adopts, **R** rejects, the arrows move along.
+2. **Takeoff.** Riser lists the families of tags on the sheet (`VAV-*`, `FCU-*`, `T`). *Take off* suggests every one. Draw a tight box round one symbol and it finds every shape like it, with or without tags, turned and mirrored too. A slider sets how alike they have to be, and it can look for other sizes and angles. It flags symbols with no tag and tags with no symbol. Nothing counts until you adopt it: **A** adopts, **R** rejects, the arrows move along.
 3. **What isn't drawn.** Place devices by hand, or one beside every device of another type, such as a supply air sensor to each VAV. They're marked as added all the way through to the bid.
 4. **Scale.** Measure a known dimension on each sheet. Riser doesn't trust the title block, since a PDF is often printed or cropped to another size, and it says so in the checks and the bid until you've measured.
 5. **Runs.** Give a type its cables: back to the outstation, on a bus from one device to the next, or to the nearest of another type, with an allowance for each run. Drag a route to bend it. Cables to an outstation on another sheet go by a *riser*. Runs of anything else can be drawn by hand.
 6. **Points.** Set them once for a type. A device can be wired point by point or sit on the network. *Export for Ferrule* gives a CSV that Ferrule's points import takes as it is.
 7. **Estimate.** Supply cost and hours for each line, a labour rate, wastage, overheads and mark-up. A line with no price is flagged and never counted as nothing; 0 is free issue.
-8. **Bid.** A pack with a cover, scope and basis, quantities, device, cable and points schedules, and the marked-up drawings. Send it with blank rates for a contractor to fill in, with quantities only, with one total, or priced line by line. Your cost and mark-up are never in it.
+8. **Bid.** Two PDFs from the one job, both on your own headed paper with your logo and colour:
+   - **Client quotation:** a page or two with the scope, what's included, one price, exclusions, terms and somewhere to sign. No rates or schedules. The price is the estimate's, or one you type. While any line is unpriced it says "To be confirmed" rather than a total that's short.
+   - **Detailed pack:** quantities, device, cable and points schedules, and the marked-up drawings. Send it with blank rates for a contractor to fill in, with quantities only, with one total, or priced line by line. Your cost and mark-up are never in it.
 
 **Check**, at the top right, lists what would make the bid wrong. Ctrl+Z undoes anything.
 
@@ -29,7 +31,8 @@ Everything the interface does goes through an [API](docs/API.md), so other progr
 
 ## Limits
 
-- Find similar compares shapes at one size: the same symbol drawn at another scale needs its own example.
+- Looking for other sizes and angles takes several times as long. A shape drawn quite differently needs its own example.
+- A symbol mostly hidden under text or another symbol can be missed, so it's worth a look over each sheet.
 - Scanned drawings have no text, so they're counted by symbol only, and tags are typed in.
 - Cable lengths are plan lengths plus your allowances. They're for pricing, not for cutting.
 - A PDF that needs a password won't open. One locked only against changes works, and goes into the bid as a picture.

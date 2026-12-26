@@ -75,6 +75,12 @@ export function estimate(p: Project): Estimate {
   };
 }
 
+/** The price a client is given: the one typed, or the estimate's own once every line of it is priced. */
+export function quoted(p: Project): number | undefined {
+  if (p.bid.price !== undefined) return p.bid.price;
+  const e = estimate(p);
+  return e.unpriced.length || !e.lines.length ? undefined : e.sell;
+}
 export function estimateCsv(p: Project): string {
   const e = estimate(p);
   return toCsv(

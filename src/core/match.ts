@@ -29,6 +29,10 @@ export interface MatchOptions {
   /** Boxes a symbol's centre can't be in: the title block, the legend. */
   exclude?: Box[];
   turns?: boolean;
+  /** Look for it drawn larger and smaller too. */
+  sizes?: boolean;
+  /** Look for it at any angle, not only square to the sheet. */
+  angles?: boolean;
   onProgress?: (done: number) => void;
 }
 
@@ -90,6 +94,33 @@ export function turned(g: Gray, turn: number, mirror: boolean): Gray {
     }
   return { data, w, h };
 }
+
+/** A symbol drawn at another size, or turned by any angle on clear paper. */
+export function reshaped(g: Gray, size: number, degrees: number): Gray {
+  if (size === 1 && !degrees) return g;
+  const a = (degrees * Math.PI) / 180;
+  const [c, s] = [Math.cos(a), Math.sin(a)];
+  const w = Math.max(1, Math.round((g.w * Math.abs(c) + g.h * Math.abs(s)) * size));
+  const h = Math.max(1, Math.round((g.w * Math.abs(s) + g.h * Math.abs(c)) * size));
+  const data = new Uint8Array(w * h);
+  const at = (x: number, y: number) => (x < 0 || y < 0 || x >= g.w || y >= g.h ? 255 : g.data[y * g.w + x]!);
+  // Averaged over the piece of the original each pixel covers, so thin lines aren't lost in a smaller one.
+  const n = Math.max(2, Math.ceil(1 / size) + 1);
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      let sum = 0;
+      for (let j = 0; j < n; j++)
+        for (let i = 0; i < n; i++) {
+          const dx = (x + (i + 0.5) / n - w / 2) / size;
+          const dy = (y + (j + 0.5) / n - h / 2) / size;
+          sum += at(Math.floor(dx * c + dy * s + g.w / 2), Math.floor(dy * c - dx * s + g.h / 2));
+        }
+      data[y * w + x] = sum / (n * n);
+    }
+  return { data, w, h };
+}
+const SIZES = [0.7, 0.84, 1.19, 1.42];
+const ANGLES = [15, 30, 45, 60, 75];
 
 /** Lightly blurred (3 × 3), so a line half a pixel out still counts. */
 function soften(g: Gray): Gray {
@@ -182,9 +213,11 @@ export function findSimilar(sheet: Gray, examples: Gray[], opts: MatchOptions): 
   const soft = soften(sheet);
   const fineI = sums(soft);
   const all: Match[] = [];
+  const shapes: [number, number][] = [[1, 0], ...(opts.sizes ? SIZES.map((k): [number, number] => [k, 0]) : []), ...(opts.angles ? ANGLES.map((a): [number, number] => [1, a]) : [])];
   const ways = opts.turns === false ? [[0, false]] : [0, 1, 2, 3].flatMap((t) => [[t, false], [t, true]]);
   let done = 0;
-  examples.forEach((ex, e) => {
+  examples.forEach((drawn, e) => shapes.forEach(([size, angle]) => {
+    const ex = reshaped(drawn, size, angle);
     // Coarse enough to be quick, fine enough that the symbol is still itself.
     const n = Math.max(1, Math.min(6, Math.floor(Math.min(Math.sqrt((ex.w * ex.h) / 260), Math.min(ex.w, ex.h) / 7))));
     const small = shrink(soft, n);
@@ -232,8 +265,8 @@ export function findSimilar(sheet: Gray, examples: Gray[], opts: MatchOptions): 
           if (opts.exclude?.some((z) => inside(z, bx + fine.w / 2, by + fine.h / 2))) continue;
           all.push({ x: bx, y: by, w: fine.w, h: fine.h, score: b, turn, mirror, example: e });
         }
-      opts.onProgress?.(++done / (examples.length * ways.length));
+      opts.onProgress?.(++done / (examples.length * shapes.length * ways.length));
     }
-  });
+  }));
   return best(all);
 }

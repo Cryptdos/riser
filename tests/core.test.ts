@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { checks } from "../src/core/checks";
 import { toCsv } from "../src/core/csv";
-import { estimate } from "../src/core/estimate";
+import { estimate, quoted } from "../src/core/estimate";
 import { adopt, cutOff, mergeSuggestions, revise, suggest } from "../src/core/link";
-import { crop, findSimilar } from "../src/core/match";
+import { crop, findSimilar, reshaped } from "../src/core/match";
 import { type Item, type Project, checkProject, newProject, newType } from "../src/core/model";
 import { ferruleCsv, pointRows } from "../src/core/points";
 import { busOrder, cableTotals, computeRuns, lengthOf } from "../src/core/runs";
@@ -31,6 +31,17 @@ describe("find similar", () => {
     const m = findSimilar(g, [ex], { threshold: 0.7 });
     expect(m.length).toBe(list.length);
     for (const v of list) expect(m.some((f) => Math.hypot(f.x / 2 + f.w / 4 - v.x, f.y / 2 + f.h / 4 - v.y) < 5)).toBe(true);
+  });
+  test("larger, smaller and at an angle, once asked", () => {
+    const g = raster([VAVS[0]!], 700, 500);
+    const ex = crop(g, { x: 196, y: 218, w: 88, h: 54 });
+    const paste = (s: typeof ex, x: number, y: number) => { for (let j = 0; j < s.h; j++) for (let i = 0; i < s.w; i++) g.data[(y + j) * g.w + x + i] = s.data[j * s.w + i]!; };
+    paste(reshaped(ex, 1.4, 0), 600, 200);
+    paste(reshaped(ex, 0.7, 0), 900, 200);
+    paste(reshaped(ex, 1, 45), 600, 600);
+    expect(findSimilar(g, [ex], { threshold: 0.7 }).length).toBe(1);
+    expect(findSimilar(g, [ex], { threshold: 0.7, sizes: true }).length).toBe(3);
+    expect(findSimilar(g, [ex], { threshold: 0.7, sizes: true, angles: true }).length).toBe(4);
   });
   test("left alone where it's excluded", () => {
     const g = raster(VAVS, 700, 500);
@@ -179,6 +190,14 @@ describe("points and money", () => {
     const e = estimate(p);
     expect(e.lines.find((l) => l.description === "Fan coil unit")!.sellTotal).toBe(290.4);
     expect(e.unpriced.map((l) => l.description).sort()).toEqual(["Outstation", "Panel"]);
+    // A client is never quoted a total that's short.
+    expect(quoted(p)).toBeUndefined();
+    p.bid.price = 500;
+    expect(quoted(p)).toBe(500);
+    delete p.bid.price;
+    p.types.find((t) => t.id === "os")!.supply = 0;
+    p.extras[0]!.rate = 10;
+    expect(quoted(p)).toBe(estimate(p).sell);
   });
 });
 

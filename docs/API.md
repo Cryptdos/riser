@@ -15,7 +15,7 @@ From the computer Riser runs on, no key is needed. From another, turn network ac
 | `POST /api/projects/:id/duplicate` | `{ name }` |
 | `GET /api/projects/:id/summary` | Worked out: counts, runs, cable totals, points, estimate and checks |
 | `GET /api/projects/:id/csv/:list` | `takeoff`, `runs`, `points`, `ferrule` or `estimate`; `?panel=<tag>` limits `ferrule` to one outstation |
-| `POST /api/projects/:id/bid` | The bid pack as a PDF, also kept in the project's `exports` folder |
+| `POST /api/projects/:id/bid` | The bid pack as a PDF, also kept in the project's `exports` folder; `?for=client` gives the client's quotation |
 | `POST /api/projects/:id/drawings?name=<file>` | The PDF as the body; returns its register entry, which goes in the project's `files` with a sheet for each page |
 | `GET /api/projects/:id/drawings/:file` | The PDF |
 | `PUT /api/projects/:id/drawings/:file/pages/:page` | A JPEG of a page of a locked PDF, for the bid pack |

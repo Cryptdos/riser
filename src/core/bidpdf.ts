@@ -3,7 +3,7 @@ import { type PDFFont, type PDFImage, type PDFPage, type RGB, LineCapStyle, PDFD
 import { type DeviceType, type Item, type Project, type Rect, type Sheet, adopted, byTag, ratioOf, sheetName } from "./model";
 import { cableTotals, computeRuns } from "./runs";
 import { pointRows, pointTotals } from "./points";
-import { type Section, estimate } from "./estimate";
+import { type Section, estimate, quoted } from "./estimate";
 
 export interface Sources {
   pdf(fileId: string): Promise<Uint8Array>;
@@ -67,7 +67,7 @@ class Pack {
   page!: PDFPage;
   y = 0;
   sections: { title: string; page: number }[] = [];
-  constructor(readonly doc: PDFDocument, readonly font: PDFFont, readonly bold: PDFFont, readonly running: string) {}
+  constructor(readonly doc: PDFDocument, readonly font: PDFFont, readonly bold: PDFFont, readonly running: string, readonly main: RGB = MAIN) {}
   newPage() {
     this.page = this.doc.addPage([A4[0], A4[1]]);
     this.y = TOP;
@@ -109,7 +109,7 @@ class Pack {
   section(title: string) {
     this.newPage();
     this.sections.push({ title, page: this.doc.getPageCount() });
-    this.text(title, L, this.y - 6, 18, { font: this.bold, color: MAIN });
+    this.text(title, L, this.y - 6, 18, { font: this.bold, color: this.main });
     this.y -= 34;
   }
   heading(s: string, room = 60) {
@@ -130,7 +130,7 @@ class Pack {
     for (const s of list.filter((x) => x.trim())) {
       this.wrap(s, R - L - 14, 9.5).forEach((l, i) => {
         this.room(14);
-        if (!i) this.text("•", L + 2, this.y - 9, 9.5, { color: MAIN });
+        if (!i) this.text("•", L + 2, this.y - 9, 9.5, { color: this.main });
         this.text(l, L + 14, this.y - 9, 9.5);
         this.y -= 13.5;
       });
@@ -147,7 +147,7 @@ class Pack {
     const head = () => {
       const lines = cols.map((c, i) => this.wrap(c.head, wOf(i), size, this.bold));
       const h = Math.max(...lines.map((l) => l.length)) * (size + 2.5) + 8;
-      this.page.drawRectangle({ x: L, y: this.y - h, width, height: h, color: MAIN });
+      this.page.drawRectangle({ x: L, y: this.y - h, width, height: h, color: this.main });
       lines.forEach((ls, i) => ls.forEach((l, k) => this.text(l, cols[i]!.right ? xs[i]! + wOf(i) + 5 : xs[i]! + 5, this.y - 4 - size - k * (size + 2.5), size, { font: this.bold, color: WHITE, right: cols[i]!.right })));
       this.y -= h;
     };
@@ -156,10 +156,10 @@ class Pack {
     rows.forEach((r, n) => {
       const f = r.bold ? this.bold : this.font;
       const lines = r.cells.map((c, i) => this.wrap(c, wOf(i), size, f));
-      const h = Math.max(...lines.map((l) => l.length)) * (size + 3) + (r.tall ? 13 : 6);
+      const h = Math.max(...lines.map((l) => l.length)) * (size + 3) + (r.tall ? 7.5 : 6);
       if (this.room(h)) head();
       if (r.bold || n % 2) this.page.drawRectangle({ x: L, y: this.y - h, width, height: h, color: BAND });
-      lines.forEach((ls, i) => ls.forEach((l, k) => this.text(l, cols[i]!.right ? xs[i]! + wOf(i) + 5 : xs[i]! + 5, this.y - (r.tall ? 6.5 : 3) - size - k * (size + 3), size, { font: f, right: cols[i]!.right })));
+      lines.forEach((ls, i) => ls.forEach((l, k) => this.text(l, cols[i]!.right ? xs[i]! + wOf(i) + 5 : xs[i]! + 5, this.y - (r.tall ? 3.8 : 3) - size - k * (size + 3), size, { font: f, right: cols[i]!.right })));
       this.page.drawLine({ start: { x: L, y: this.y - h }, end: { x: R, y: this.y - h }, thickness: 0.5, color: RULE });
       this.y -= h;
     });
@@ -175,6 +175,44 @@ async function logoOf(doc: PDFDocument, url: string | undefined): Promise<PDFIma
   } catch {
     return undefined;
   }
+}
+
+const dark = (c: string | undefined): RGB => {
+  const m = /^#([0-9a-f]{6})$/i.exec(c ?? "");
+  if (!m) return MAIN;
+  const n = parseInt(m[1]!, 16);
+  const v = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((x) => x / 255) as [number, number, number];
+  // White is written on it, so a pale colour is brought down until that can be read.
+  const light = 0.299 * v[0] + 0.587 * v[1] + 0.114 * v[2];
+  const by = light > 0.5 ? 0.5 / light : 1;
+  return rgb(v[0] * by, v[1] * by, v[2] * by);
+};
+/** The company's heading: its logo or name to the left, where to reach it to the right. Returns where the page goes on. */
+function letterhead(k: Pack, p: Project, logo: PDFImage | undefined): number {
+  const c = p.company;
+  const top = A4[1] - 44;
+  k.page.drawRectangle({ x: 0, y: A4[1] - 7, width: A4[0], height: 7, color: k.main });
+  let left = top - 14;
+  if (logo) {
+    const s = Math.min(190 / logo.width, 58 / logo.height);
+    k.page.drawImage(logo, { x: L, y: top + 8 - logo.height * s, width: logo.width * s, height: logo.height * s });
+    left = top + 8 - logo.height * s;
+  } else if (c.name) k.text(c.name, L, top - 10, 17, { font: k.bold, color: k.main });
+  let y = top;
+  const lines = [...(logo ? [c.name] : []), ...c.address.split(/\r?\n/), c.phone, c.email].filter((x) => x?.trim()).slice(0, 8);
+  lines.forEach((l, i) => {
+    k.text(l, R, y, 8.5, { right: true, ...(logo && !i ? { font: k.bold } : { color: QUIET }) });
+    y -= 11.5;
+  });
+  const end = Math.min(left, y + 4) - 10;
+  k.page.drawLine({ start: { x: L, y: end }, end: { x: R, y: end }, thickness: 0.8, color: k.main });
+  return end;
+}
+/** What the company has to say at the foot of its paper, centred. */
+function foot(k: Pack, p: Project) {
+  k.wrap(p.company.foot ?? "", R - L, 7).filter(Boolean).slice(0, 2).forEach((l, i) => {
+    k.text(l, (A4[0] - k.font.widthOfTextAtSize(plain(l), 7)) / 2, 18 - i * 9, 7, { color: QUIET });
+  });
 }
 
 /** What the quantities rest on, said plainly from the takeoff itself. */
@@ -207,7 +245,7 @@ export async function bidPack(p: Project, src: Sources, today = new Date()): Pro
   doc.setAuthor(p.company.name || "Riser");
   doc.setCreator("Riser");
   doc.setProducer("Riser");
-  const k = new Pack(doc, font, bold, running);
+  const k = new Pack(doc, font, bold, running, dark(p.company.colour));
   const items = adopted(p);
   const { runs } = computeRuns(p);
   const refs = references(p);
@@ -220,20 +258,10 @@ export async function bidPack(p: Project, src: Sources, today = new Date()): Pro
   // The cover.
   k.newPage();
   const cover = k.page;
-  cover.drawRectangle({ x: 0, y: A4[1] - 10, width: A4[0], height: 10, color: MAIN });
   const logo = await logoOf(doc, p.company.logo);
-  let y = A4[1] - 60;
-  if (logo) {
-    const s = Math.min(180 / logo.width, 62 / logo.height);
-    cover.drawImage(logo, { x: L, y: y - logo.height * s + 10, width: logo.width * s, height: logo.height * s });
-  } else if (p.company.name) k.text(p.company.name, L, y - 6, 15, { font: bold });
-  let cy = y;
-  for (const l of [...(logo ? [p.company.name] : []), ...p.company.address.split(/\r?\n/), p.company.contact, p.company.phone, p.company.email].filter((x) => x?.trim()).slice(0, 9)) {
-    k.text(l, R, cy, 8.5, { right: true, color: QUIET });
-    cy -= 12;
-  }
-  y -= 150;
-  k.text(b.pricing === "blank" ? "REQUEST FOR PRICE" : b.pricing === "none" ? "SCHEDULE OF QUANTITIES" : "QUOTATION", L, y, 9, { font: bold, color: MAIN });
+  let y = letterhead(k, p, logo);
+  y = Math.min(y - 60, A4[1] - 210);
+  k.text(b.pricing === "blank" ? "REQUEST FOR PRICE" : b.pricing === "none" ? "SCHEDULE OF QUANTITIES" : "QUOTATION", L, y, 9, { font: bold, color: k.main });
   y -= 32;
   for (const l of k.wrap(p.name, R - L, 26, bold)) {
     k.text(l, L, y, 26, { font: bold });
@@ -284,8 +312,8 @@ export async function bidPack(p: Project, src: Sources, today = new Date()): Pro
     const ls = est.lines.filter((l) => l.section === sec);
     if (!ls.length) continue;
     k.heading(sec, 104);
-    const cols: Col[] = [{ head: "Description", w: price ? 46 : 74 }, { head: "Qty", w: 11, right: true }, { head: "Unit", w: 9 }];
-    if (price) cols.push({ head: "Rate (£)", w: 16, right: true }, { head: "Amount (£)", w: 18, right: true });
+    const cols: Col[] = [{ head: "Description", w: price ? 56 : 76 }, { head: "Qty", w: 9, right: true }, { head: "Unit", w: 7 }];
+    if (price) cols.push({ head: "Rate (£)", w: 13, right: true }, { head: "Amount (£)", w: 15, right: true });
     const num = (x: number | undefined) => (x === undefined ? "Not priced" : money(x).slice(1));
     const out: { cells: string[]; tall?: boolean; bold?: boolean }[] = ls.map((l) => ({ tall: b.pricing === "blank", cells: [l.detail ? `${l.description} (${l.detail})` : l.description, l.qty.toLocaleString("en-GB"), l.unit, ...(b.pricing === "full" ? [num(l.sell), num(l.sellTotal)] : price ? ["", ""] : [])] }));
     if (b.pricing === "full") k.table(cols, [...out, { cells: [`${sec} total`, "", "", "", money(ls.reduce((s, l) => s + (l.sellTotal ?? 0), 0)).slice(1)], bold: true }]);
@@ -293,14 +321,14 @@ export async function bidPack(p: Project, src: Sources, today = new Date()): Pro
   }
   if (b.pricing === "full" || b.pricing === "total") {
     k.room(60);
-    k.page.drawRectangle({ x: L, y: k.y - 34, width: R - L, height: 34, color: MAIN });
+    k.page.drawRectangle({ x: L, y: k.y - 34, width: R - L, height: 34, color: k.main });
     k.text("Total, excluding VAT", L + 10, k.y - 21, 11, { font: bold, color: WHITE });
     k.text(money(est.sell), R - 10, k.y - 22, 14, { font: bold, color: WHITE, right: true });
     k.y -= 46;
     if (est.unpriced.length) k.para(`Not priced, and not in the total: ${est.unpriced.map((l) => l.description).join(", ")}.`);
   } else if (b.pricing === "blank") {
-    k.room(150);
-    k.page.drawRectangle({ x: L, y: k.y - 32, width: R - L, height: 32, borderColor: MAIN, borderWidth: 1 });
+    k.room(112);
+    k.page.drawRectangle({ x: L, y: k.y - 32, width: R - L, height: 32, borderColor: k.main, borderWidth: 1 });
     k.text("Total, excluding VAT (£)", L + 10, k.y - 20, 10.5, { font: bold });
     k.y -= 56;
     for (const [a, c] of [["Company", "Signed"], ["Name", "Date"]]) {
@@ -400,8 +428,8 @@ export async function bidPack(p: Project, src: Sources, today = new Date()): Pro
       drawMarks(k, p, s, z, strip, runs, mine, items, refs);
       // The key.
       page.drawRectangle({ x: 0, y: 0, width: s.w, height: strip, color: WHITE });
-      page.drawLine({ start: { x: 0, y: strip }, end: { x: s.w, y: strip }, thickness: 0.8 * z, color: MAIN });
-      k.text(`Marked-up takeoff: ${sheetName(s)}${s.rev ? ` rev ${s.rev}` : ""}`, 12 * z, strip - 15 * z, 9 * z, { font: bold, color: MAIN });
+      page.drawLine({ start: { x: 0, y: strip }, end: { x: s.w, y: strip }, thickness: 0.8 * z, color: k.main });
+      k.text(`Marked-up takeoff: ${sheetName(s)}${s.rev ? ` rev ${s.rev}` : ""}`, 12 * z, strip - 15 * z, 9 * z, { font: bold, color: k.main });
       [...mine.map(({ t, list }) => ({ c: t.colour, s: `${t.name || t.code} (${list.length})`, line: false })), ...used.map((c) => ({ c: c.colour, s: c.name, line: true }))].forEach((e, n) => {
         const x = (12 + (n % per) * 190) * z;
         const yy = strip - (30 + Math.floor(n / per) * 13) * z;
@@ -437,6 +465,7 @@ export async function bidPack(p: Project, src: Sources, today = new Date()): Pro
       k.text(t, L, A4[1] - 40, 8, { color: QUIET });
       page.drawLine({ start: { x: L, y: A4[1] - 48 }, end: { x: R, y: A4[1] - 48 }, thickness: 0.5, color: RULE });
     }
+    foot(k, p);
     k.text([p.company.name, date].filter(Boolean).join("  |  "), L, 30, 8, { color: QUIET });
     k.text(`Page ${i + 1} of ${total}`, R, 30, 8, { right: true, color: QUIET });
   });
@@ -445,6 +474,132 @@ export async function bidPack(p: Project, src: Sources, today = new Date()): Pro
     k.text(`${date}  |  Page ${doc.getPages().indexOf(s.page) + 1} of ${total}`, s.w - 12 * s.k, s.h - 15 * s.k, 7 * s.k, { right: true, color: QUIET });
     s.back();
   }
+  return doc.save();
+}
+
+/**
+ * The quotation a client is sent: a letter's worth on headed paper, with what's included and one price. No rates, no
+ * schedules, nothing of how it was worked out.
+ */
+export async function quotation(p: Project, today = new Date()): Promise<Uint8Array> {
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const bold = await doc.embedFont(StandardFonts.HelveticaBold);
+  const b = p.bid;
+  const date = today.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
+  const k = new Pack(doc, font, bold, "", dark(p.company.colour));
+  doc.setTitle(`Quotation: ${p.name}`);
+  doc.setAuthor(p.company.name || "Riser");
+  doc.setCreator("Riser");
+  doc.setProducer("Riser");
+  const items = adopted(p);
+  k.newPage();
+  const first = k.page;
+  const logo = await logoOf(doc, p.company.logo);
+  k.y = letterhead(k, p, logo) - 26;
+
+  // Who it's to on the left, its particulars on the right.
+  const to = [b.to, ...(b.to.trim() === p.client.trim() ? [] : [p.client]), p.site].flatMap((x) => x.split(/\r?\n/)).filter((x) => x.trim());
+  const facts = [["Date", date], ["Our reference", [b.reference, b.issue && `issue ${b.issue}`].filter(Boolean).join(", ")], ["Your project", p.number], ["Valid for", b.valid ?? ""]].filter(([, v]) => v!.trim());
+  const top = k.y;
+  let ly = top;
+  for (const x of to) for (const l of k.wrap(x, 260, 10)) {
+    k.text(l, L, ly, 10);
+    ly -= 14;
+  }
+  let ry = top;
+  for (const [a, v] of facts) {
+    k.text(a!, 350, ry, 9, { color: QUIET });
+    for (const l of k.wrap(v!, R - 430, 9)) {
+      k.text(l, 430, ry, 9);
+      ry -= 14;
+    }
+  }
+  k.y = Math.min(ly, ry) - 18;
+  k.text("Quotation", L, k.y, 22, { font: bold, color: k.main });
+  k.y -= 20;
+  for (const l of k.wrap([p.name, b.title].filter(Boolean).join(": "), R - L, 12, bold)) {
+    k.text(l, L, k.y, 12, { font: bold });
+    k.y -= 16;
+  }
+  k.y -= 6;
+  k.para(b.scope.trim() || `Thank you for the opportunity to quote. Our price for the works at ${p.name} is below.`);
+
+  // The price.
+  const price = quoted(p);
+  k.room(64);
+  k.page.drawRectangle({ x: L, y: k.y - 50, width: R - L, height: 50, color: k.main });
+  k.text("Our price", L + 14, k.y - 22, 11, { font: bold, color: WHITE });
+  k.text("Excluding VAT", L + 14, k.y - 36, 8.5, { color: WHITE });
+  k.text(price === undefined ? "To be confirmed" : money(price), R - 14, k.y - 33, price === undefined ? 16 : 22, { font: bold, color: WHITE, right: true });
+  k.y -= 66;
+
+  const kinds = p.types.filter((t) => t.kind !== "riser").map((t) => ({ t, n: items.filter((i) => i.typeId === t.id).length })).filter((x) => x.n);
+  if (b.counts !== false && kinds.length) {
+    k.heading("What's included", 70);
+    // Two columns, read down.
+    const rows = Math.ceil(kinds.length / 2);
+    const w = (R - L - 24) / 2;
+    for (let i = 0; i < rows; i++) {
+      k.room(17);
+      [kinds[i], kinds[i + rows]].forEach((x, c) => {
+        if (!x) return;
+        const x0 = L + c * (w + 24);
+        let t = plain(x.t.name || x.t.code);
+        while (font.widthOfTextAtSize(t, 9.5) > w - 40) t = t.slice(0, -1);
+        k.text(t, x0, k.y - 10, 9.5);
+        k.text(String(x.n), x0 + w, k.y - 10, 9.5, { font: bold, right: true });
+        k.page.drawLine({ start: { x: x0, y: k.y - 15 }, end: { x: x0 + w, y: k.y - 15 }, thickness: 0.5, color: RULE });
+      });
+      k.y -= 17;
+    }
+    k.y -= 6;
+  }
+  const based = p.sheets.map((s) => [sheetName(s), s.rev && `rev ${s.rev}`].filter(Boolean).join(" "));
+  const added = items.filter((i) => i.added).length;
+  const untagged = kinds.map(({ t }) => ({ t, n: items.filter((i) => i.typeId === t.id && i.flags?.includes("no-tag")).length })).filter((x) => x.n);
+  k.heading("Basis of our price");
+  k.bullets([
+    ...(based.length ? [`Priced from ${based.length === 1 ? "drawing" : "drawings"} ${based.join(", ")}.`] : []),
+    ...untagged.map(({ t, n }) => `${n} of the ${t.name || t.code} items ${n === 1 ? "has" : "have"} no reference on the drawings and ${n === 1 ? "is" : "are"} included. Please confirm ${n === 1 ? "it's" : "they're"} required.`),
+    ...(added ? [`${added} ${added === 1 ? "item that isn't" : "items that aren't"} shown on the drawings ${added === 1 ? "is" : "are"} included.`] : []),
+    ...b.assumptions,
+  ]);
+  if (b.exclusions.some((x) => x.trim())) {
+    k.heading("Not included");
+    k.bullets(b.exclusions);
+  }
+  if (b.terms?.trim()) {
+    k.heading("Terms");
+    k.para(b.terms);
+  }
+  // Signed for us, and by them to accept.
+  k.room(112);
+  k.y -= 14;
+  const half = (R - L - 30) / 2;
+  const sign = (x: number, title: string, lines: string[]) => {
+    k.text(title, x, k.y - 8, 9.5, { font: bold });
+    lines.forEach((l, i) => {
+      const [a, v] = l.split("|");
+      const yy = k.y - 32 - i * 21;
+      k.text(a!, x, yy, 8.5, { color: QUIET });
+      if (v) k.text(v, x + 46, yy, 9);
+      k.page.drawLine({ start: { x: x + 44, y: yy - 3 }, end: { x: x + half, y: yy - 3 }, thickness: 0.5, color: QUIET });
+    });
+  };
+  sign(L, `For ${p.company.name || "us"}`, ["Signed", `Name|${p.company.contact}`, `Date|${date}`]);
+  sign(L + half + 30, "Accepted for the client", ["Signed", "Name", "Date"]);
+
+  const pages = doc.getPages();
+  pages.forEach((page, i) => {
+    k.page = page;
+    foot(k, p);
+    if (page !== first) {
+      k.text([p.company.name, `Quotation: ${p.name}`, b.reference].filter(Boolean).join("  |  ").slice(0, 100), L, A4[1] - 40, 8, { color: QUIET });
+      page.drawLine({ start: { x: L, y: A4[1] - 48 }, end: { x: R, y: A4[1] - 48 }, thickness: 0.8, color: k.main });
+    }
+    if (pages.length > 1) k.text(`Page ${i + 1} of ${pages.length}`, R, 32, 8, { right: true, color: QUIET });
+  });
   return doc.save();
 }
 

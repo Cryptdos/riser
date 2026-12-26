@@ -56,6 +56,6 @@ export async function search(project: string, p: Project, type: DeviceType, shee
     if (on) examples.push(await greyPart(project, on, e.box, k));
   }
   const px = (r: { x: number; y: number; w: number; h: number }) => ({ x: r.x * k, y: r.y * k, w: r.w * k, h: r.h * k });
-  const found = await match({ sheet: grey, examples, threshold: LEAST, exclude: sheet.exclude.map(px) }, progress);
+  const found = await match({ sheet: grey, examples, threshold: LEAST, exclude: sheet.exclude.map(px), sizes: !!type.anySize, angles: !!type.anyAngle }, progress);
   return suggest(type, sheet, words, found.map((f) => ({ x: f.x / k, y: f.y / k, w: f.w / k, h: f.h / k, score: f.score })));
 }

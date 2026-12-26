@@ -3,7 +3,7 @@ import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PDFDocument } from "pdf-lib";
-import { bidPack } from "../src/core/bidpdf";
+import { bidPack, quotation } from "../src/core/bidpdf";
 import { type Project, newProject, newType } from "../src/core/model";
 import { ConfigFile } from "../src/server/access";
 import { createApp } from "../src/server/app";
@@ -119,6 +119,14 @@ describe("bid pack", () => {
   test("a locked drawing goes in as its picture", async () => {
     const page = await last(await bidPack(project(true), { pdf: async () => { throw new Error("locked"); }, image: async () => new Uint8Array(JPEG) }));
     expect(page.getSize().width).toBe(W);
+  });
+  test("a client's quotation is a page, and runs on where there's more to say", async () => {
+    const p = project();
+    const pages = async () => (await PDFDocument.load(await quotation(p))).getPageCount();
+    expect(await pages()).toBe(1);
+    p.company = { name: "Example Ltd", address: "1\n2\n3", contact: "", phone: "", email: "", colour: "#ffff00", foot: "No. 1" };
+    p.bid.exclusions = Array.from({ length: 60 }, (_, i) => `Exclusion ${i}`);
+    expect(await pages()).toBe(2);
   });
   test("no cost of ours in the PDF's own details", async () => {
     const doc = await PDFDocument.load(await bidPack(project(), { pdf: () => sheet(), image: async () => null }));

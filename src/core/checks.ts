@@ -40,6 +40,8 @@ export function checks(p: Project): Check[] {
   if (problems.length) out.push({ level: "stop", text: problems.length === 1 ? problems[0]!.text : `${some(problems.length, "cable")} with nowhere to run to, such as ${problems[0]!.text}`, itemIds: problems.map((x) => x.itemId) });
   const e = estimate(p);
   if (e.unpriced.length && (p.bid.pricing === "total" || p.bid.pricing === "full")) out.push({ level: "stop", text: `${some(e.unpriced.length, "line")} with no price, so the total is short: ${e.unpriced.slice(0, 4).map((l) => l.description).join(", ")}${e.unpriced.length > 4 ? "…" : ""}`, tab: "estimate" });
+  const coded = p.types.filter((t) => t.kind !== "riser" && (!t.name || t.name === t.code) && items.some((i) => i.typeId === t.id));
+  if (coded.length) out.push({ level: "warn", text: `${coded.map((t) => t.code || "One type").join(", ")} ${coded.length === 1 ? "has" : "have"} no name, only a code: a client would read that in the bid`, tab: "takeoff" });
   const noPoints = p.types.filter((t) => t.kind === "device" && !t.points.length && items.some((i) => i.typeId === t.id));
   if (noPoints.length) out.push({ level: "note", text: `No points on ${noPoints.map((t) => t.name).join(", ")}`, tab: "points" });
   const noCable = p.types.filter((t) => t.kind === "device" && !t.cables.length && items.some((i) => i.typeId === t.id));
