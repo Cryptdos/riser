@@ -7,6 +7,8 @@
  */
 import { cp, mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
+import { VERSION } from "../src/core/version";
+import { dress } from "./icon";
 
 const root = join(import.meta.dir, "..");
 const web = join(root, "dist", "web");
@@ -44,9 +46,8 @@ if (import.meta.main) {
         `}) });`,
       ].join("\n") + "\n",
     );
-    // The icon can only be set on Windows.
-    const icon = name === "windows" && process.platform === "win32" ? [`--windows-icon=${join(root, "assets", "riser.ico")}`, "--windows-title=Riser"] : [];
-    await run(["bun", "build", "--compile", "--minify", `--target=${target[0]}`, ...icon, entry, "--outfile", join("dist", target[1])]);
+    await run(["bun", "build", "--compile", "--minify", `--target=${target[0]}`, entry, "--outfile", join("dist", target[1])]);
+    if (name === "windows") await dress(join(root, "dist", target[1]), join(root, "assets", "riser.ico"), VERSION);
     console.log(`Built dist/${target[1]}`);
   }
 }

@@ -1,13 +1,14 @@
 <script lang="ts">
   /** The sheet, drawn by pdf.js, with the takeoff over it. */
   import type { Editor } from "../editor.svelte";
-  import { type Item, type Pt, type Rect, type Sheet, newId, rectOf } from "../../core/model";
+  import { type Item, type Pt, type Rect, type Route, type Sheet, newId, rectOf } from "../../core/model";
+  import { nearestOn } from "../../core/containment";
   import { type Run, lengthOf } from "../../core/runs";
   import { untrack } from "svelte";
   import { openPage, paint } from "../pdf";
   import { say } from "../ui.svelte";
 
-  let { e, sheet, onscale, onexample }: { e: Editor; sheet: Sheet; onscale: (a: Pt, b: Pt) => void; onexample: (r: Rect) => void } = $props();
+  let { e, sheet, left = 0, right = 0, onscale, onexample }: { e: Editor; sheet: Sheet; /** What floating panels cover of it. */ left?: number; right?: number; onscale: (a: Pt, b: Pt) => void; onexample: (r: Rect) => void } = $props();
 
   let box: HTMLDivElement;
   let base: HTMLCanvasElement;
@@ -21,7 +22,7 @@
   let line = $state.raw<Pt[]>([]);
   let mouse = $state.raw<Pt | null>(null);
   let band = $state.raw<Rect | null>(null);
-  let drag: { kind: "pan" | "band" | "items" | "vertex"; at: Pt; last: Pt; moved: boolean; ids?: string[]; run?: Run; pts?: Pt[]; n?: number; key: string } | null = null;
+  let drag: { kind: "pan" | "band" | "items" | "vertex"; at: Pt; last: Pt; moved: boolean; ids?: string[]; run?: Run; route?: Route; pts?: Pt[]; n?: number; key: string } | null = null;
   let panning = $state(false);
   let space = $state(false);
 
@@ -32,6 +33,11 @@
   const picked = $derived(new Set(e.picked));
   const runs = $derived(e.runs.runs.filter((r) => r.sheetId === sheet.id && !e.hidden.includes(r.cableId)));
   const run = $derived(runs.find((r) => r.key === e.runKey));
+  const routes = $derived(p.routes.filter((r) => r.sheetId === sheet.id && !e.hidden.includes(r.kindId)));
+  const route = $derived(routes.find((r) => r.id === e.routeId));
+  const kinds = $derived(new Map(p.containment.map((k) => [k.id, k])));
+  /** What's picked with corners to drag. */
+  const bent = $derived(run ? { pts: run.pts, ends: !!run.freeId } : route ? { pts: route.pts, ends: true } : undefined);
   const px = $derived(1 / view.k);
 
   // Each change makes the sheet a new object; it's only drawn again when it's another page.
@@ -39,16 +45,25 @@
 
   export function fit() {
     if (!size.w) return;
-    const k = Math.min(size.w / sheet.w, size.h / sheet.h) * 0.97;
-    view = { k, x: (size.w - sheet.w * k) / 2, y: (size.h - sheet.h * k) / 2 };
+    const w = size.w - left - right > 300 ? size.w - left - right : size.w;
+    const k = Math.min(w / sheet.w, size.h / sheet.h) * 0.97;
+    view = { k, x: (w < size.w ? left : 0) + (w - sheet.w * k) / 2, y: (size.h - sheet.h * k) / 2 };
+    whole = { ...view };
   }
+  /** The view as it was last fitted: while it's still that, it fits again as panels open and the window is sized. */
+  let whole = { k: 0, x: 0, y: 0 };
+  const fitted = () => view.k === whole.k && view.x === whole.x && view.y === whole.y;
+  $effect(() => {
+    void [size.w, size.h, left, right];
+    untrack(() => fitted() && fit());
+  });
   export function zoom(by: number, at = { x: size.w / 2, y: size.h / 2 }) {
     const k = Math.min(24, Math.max(0.04, view.k * by));
     view = { k, x: at.x - ((at.x - view.x) * k) / view.k, y: at.y - ((at.y - view.y) * k) / view.k };
   }
   function bring(r: Rect) {
     const k = Math.min(3, Math.max(view.k, Math.min(1.4, (size.w * 0.12) / Math.max(r.w, r.h, 1))));
-    view = { k, x: size.w / 2 - (r.x + r.w / 2) * k, y: size.h / 2 - (r.y + r.h / 2) * k };
+    view = { k, x: (size.w + left - right) / 2 - (r.x + r.w / 2) * k, y: size.h / 2 - (r.y + r.h / 2) * k };
   }
 
   $effect(() => {
@@ -61,7 +76,7 @@
   $effect(() => {
     const key = source;
     if (!size.w || shown === key) return;
-    if (shown) views.set(shown, { ...view });
+    if (shown) fitted() ? views.delete(shown) : views.set(shown, { ...view });
     shown = key;
     const was = views.get(key);
     if (was) view = was;
@@ -168,6 +183,20 @@
   const toSheet = (q: Pt): Pt => ({ x: (q.x - view.x) / view.k, y: (q.y - view.y) / view.k });
   const square = (a: Pt | undefined, b: Pt, on: boolean): Pt => (!a || !on ? b : Math.abs(b.x - a.x) > Math.abs(b.y - a.y) ? { x: b.x, y: a.y } : { x: a.x, y: b.y });
   const rect = (a: Pt, b: Pt): Rect => ({ x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y) });
+  $effect(() => {
+    e.zoom = (view.k * 72) / 96;
+  });
+  /** Containment joins what's near it: a corner or a line of another length, or else it runs square to the last corner. */
+  function join(q: Pt, last: Pt | undefined, shift: boolean, skip = ""): Pt {
+    const near = 11 / view.k;
+    const others = p.routes.filter((r) => r.sheetId === sheet.id && r.id !== skip);
+    const corner = others.flatMap((r) => r.pts).reduce<{ at: Pt; d: number } | undefined>((m, v) => { const d = Math.hypot(v.x - q.x, v.y - q.y); return d < near && d < (m?.d ?? Infinity) ? { at: v, d } : m; }, undefined);
+    if (corner) return { ...corner.at };
+    const along = !!last && Math.min(Math.abs(q.x - last.x), Math.abs(q.y - last.y)) < 0.14 * Math.max(Math.abs(q.x - last.x), Math.abs(q.y - last.y));
+    const s = square(last, q, shift || along);
+    const line = others.flatMap((r) => r.pts.slice(1).map((b, i) => nearestOn(s, r.pts[i]!, b).at)).reduce<{ at: Pt; d: number } | undefined>((m, v) => { const d = Math.hypot(v.x - s.x, v.y - s.y); return d < near && d < (m?.d ?? Infinity) ? { at: v, d } : m; }, undefined);
+    return line ? line.at : s;
+  }
   const inBand = $derived(e.tool === "example" || e.tool === "exclude");
 
   function down(ev: PointerEvent) {
@@ -186,20 +215,25 @@
         if (ev.ctrlKey || ev.metaKey || ev.shiftKey) e.picked = picked.has(id) ? e.picked.filter((x) => x !== id) : [...e.picked, id];
         else if (!picked.has(id)) e.picked = [id];
         else if (e.picked.length === 1 || e.picked.length > 1) drag = { kind: "items", at: q, last: q, moved: false, ids: e.picked, key: `move:${newId()}` };
-        e.runKey = "";
+        e.runKey = e.routeId = "";
       } else if (hit.hit === "run") {
         e.runKey = hit.id!;
+        e.routeId = "";
         e.picked = [];
-      } else if (run) {
+      } else if (hit.hit === "route") {
+        e.routeId = hit.id!;
+        e.runKey = "";
+        e.picked = [];
+      } else if (bent) {
         const n = Number(hit.n);
-        const pts = run.pts.map((v) => ({ ...v }));
+        const pts = bent.pts.map((v) => ({ ...v }));
         // A handle between two corners makes a new one.
         if (hit.hit === "mid") pts.splice(n, 0, q);
-        drag = { kind: "vertex", at: q, last: q, moved: false, run, pts, n, key: `route:${newId()}` };
+        drag = { kind: "vertex", at: q, last: q, moved: false, ...(run ? { run } : { route: route! }), pts, n, key: `route:${newId()}` };
       }
     } else {
       const last = line.at(-1);
-      const v = square(last, q, ev.shiftKey);
+      const v = e.tool === "tray" ? join(q, last, ev.shiftKey) : square(last, q, ev.shiftKey);
       if (e.tool === "place") {
         if (e.type) e.place(e.type.id, q.x, q.y);
       } else if (e.tool === "scale") {
@@ -215,7 +249,8 @@
   function move(ev: PointerEvent) {
     const at = local(ev);
     const q = toSheet(at);
-    mouse = line.length ? square(line.at(-1), q, ev.shiftKey) : q;
+    e.pointer = q;
+    mouse = e.tool === "tray" ? join(q, line.at(-1), ev.shiftKey) : line.length ? square(line.at(-1), q, ev.shiftKey) : q;
     if (!drag) return;
     if (drag.kind === "pan") {
       if (Math.hypot(at.x - drag.at.x, at.y - drag.at.y) > 3) drag.moved = true;
@@ -234,11 +269,13 @@
         for (const i of p.items) if (ids.has(i.id)) [i.x, i.y] = [i.x + dx, i.y + dy];
       }, drag.key);
     } else if (drag.kind === "vertex") {
-      const { run: r, pts, n } = drag;
-      pts![n!] = ev.shiftKey ? square(pts![n! - 1], q, true) : q;
+      const { run: r, route: t, pts, n } = drag;
+      const from = pts![n! - 1] ?? pts![n! + 1];
+      pts![n!] = t ? join(q, from, ev.shiftKey, t.id) : ev.shiftKey ? square(from, q, true) : q;
       const now = pts!.map((v) => ({ ...v }));
       e.edit((p) => {
-        if (r!.freeId) p.runs.find((x) => x.id === r!.freeId)!.pts = now;
+        if (t) p.routes.find((x) => x.id === t.id)!.pts = now;
+        else if (r!.freeId) p.runs.find((x) => x.id === r!.freeId)!.pts = now;
         else p.paths[r!.key] = { from: r!.fromId, to: r!.itemId!, pts: now };
       }, drag.key);
     }
@@ -251,7 +288,7 @@
     if (!d) return;
     if (d.kind === "pan" && !d.moved && e.tool === "select") {
       e.picked = [];
-      e.runKey = "";
+      e.runKey = e.routeId = "";
     }
     const b = band;
     band = null;
@@ -264,10 +301,18 @@
   export function finish() {
     const pts = line.filter((q, i) => !i || Math.hypot(q.x - line[i - 1]!.x, q.y - line[i - 1]!.y) * view.k > 2);
     line = [];
-    if (e.tool !== "run" || pts.length < 2) return;
+    if ((e.tool !== "run" && e.tool !== "tray") || pts.length < 2) return;
     const id = newId();
+    if (e.tool === "tray") {
+      e.edit((p) => p.routes.push({ id, sheetId: sheet.id, kindId: e.kindId, name: `Route ${p.routes.length + 1}`, pts, allowance: 0 }));
+      e.routeId = id;
+      e.runKey = "";
+      e.picked = [];
+      return;
+    }
     e.edit((p) => p.runs.push({ id, sheetId: sheet.id, cableId: p.cables[0]!.id, name: `Run ${p.runs.length + 1}`, pts, allowance: 0, qty: 1 }));
     e.runKey = `free:${id}`;
+    e.routeId = "";
     e.picked = [];
     e.tool = "select";
   }
@@ -312,6 +357,7 @@
   onpointermove={move}
   onpointerup={up}
   onpointercancel={up}
+  onpointerleave={() => (e.pointer = null)}
   ondblclick={() => finish()}
   onauxclick={(ev) => ev.preventDefault()}
   oncontextmenu={(ev) => ev.preventDefault()}
@@ -322,6 +368,10 @@
   <svg width={size.w} height={size.h}>
     <g transform="translate({view.x} {view.y}) scale({view.k})">
       {#each sheet.exclude as z, n (n)}<rect class="zone" x={z.x} y={z.y} width={z.w} height={z.h} />{/each}
+      {#each routes as r (r.id)}
+        <path d={path(r.pts)} stroke={kinds.get(r.kindId)?.colour ?? "#5f6b76"} class="route" class:on={r.id === e.routeId} />
+        <path d={path(r.pts)} class="hit wide" data-hit="route" data-id={r.id}><title>{r.name}, {kinds.get(r.kindId)?.name}</title></path>
+      {/each}
       {#each runs as r (r.key)}
         {@const c = cables.get(r.cableId)?.colour ?? "#555"}
         <path d={path(r.pts)} stroke={c} class="run" class:on={r.key === e.runKey} />
@@ -341,16 +391,17 @@
           {#if view.k > 0.55 && (i.added || i.autoTag || picked.has(i.id))}<text x={i.x + i.w / 2 + 6 * px + 2} y={i.y + 4 * px} font-size={11 * px} fill={t.colour}>{label(i)}</text>{/if}
         </g>
       {/each}
-      {#if run && e.tool === "select"}
-        {#each run.pts as q, n (n)}
+      {#if bent && e.tool === "select"}
+        {#each bent.pts as q, n (n)}
           {#if n}
-            {@const o = run.pts[n - 1]!}
+            {@const o = bent.pts[n - 1]!}
             <circle class="mid" data-hit="mid" data-n={n} cx={(o.x + q.x) / 2} cy={(o.y + q.y) / 2} r={4 * px} />
           {/if}
-          {#if run.freeId || (n && n < run.pts.length - 1)}<rect class="corner" data-hit="corner" data-n={n} x={q.x - 5 * px} y={q.y - 5 * px} width={10 * px} height={10 * px} />{/if}
+          {#if bent.ends || (n && n < bent.pts.length - 1)}<rect class="corner" data-hit="corner" data-n={n} x={q.x - 5 * px} y={q.y - 5 * px} width={10 * px} height={10 * px} />{/if}
         {/each}
       {/if}
-      {#if line.length && mouse}<path class="draft" d={path([...line, mouse])} />{/if}
+      {#if e.tool === "tray" && mouse}<circle class="snap" cx={mouse.x} cy={mouse.y} r={4 * px} />{/if}
+      {#if line.length && mouse}<path class="draft" class:tray={e.tool === "tray"} d={path([...line, mouse])} />{/if}
       {#if band}<rect class="band" x={band.x} y={band.y} width={band.w} height={band.h} />{/if}
     </g>
   </svg>
@@ -367,6 +418,11 @@
   svg * { vector-effect: non-scaling-stroke; }
   .loading { position: absolute; left: 50%; top: 45%; transform: translateX(-50%); color: var(--text-2); }
   .zone { fill: #808a94; fill-opacity: 0.16; stroke: #808a94; stroke-dasharray: 6 4; pointer-events: none; }
+  .route { fill: none; stroke-width: 9; opacity: 0.38; pointer-events: none; stroke-linejoin: round; }
+  .route.on { opacity: 0.75; }
+  .hit.wide { stroke-width: 14; }
+  .draft.tray { stroke-width: 9; opacity: 0.45; }
+  .snap { fill: #1e6ee6; stroke: #fff; pointer-events: none; }
   .run { fill: none; stroke-width: 1.6; opacity: 0.75; pointer-events: none; }
   .run.on { stroke-width: 4; opacity: 1; }
   .hit { fill: none; stroke: transparent; stroke-width: 11; pointer-events: stroke; cursor: pointer; }

@@ -7,19 +7,22 @@ From the computer Riser runs on, no key is needed. From another, turn network ac
 | | |
 |---|---|
 | `GET /api/health` | `{ ok, app: "riser", version }`, with no key |
-| `GET /api/projects` | Every project, newest first |
+| `GET /api/projects` | Every project, newest first, each with a `list` of its sheets |
 | `POST /api/projects` | `{ name }` makes one and returns `{ id }` |
 | `GET /api/projects/:id` | The whole project; its version is the `ETag` |
 | `PUT /api/projects/:id` | Replaces it. Send the version as `If-Match`: a 409 means someone else saved first, so read it again |
 | `DELETE /api/projects/:id` | Moves it to the `Deleted` folder |
 | `POST /api/projects/:id/duplicate` | `{ name }` |
-| `GET /api/projects/:id/summary` | Worked out: counts, runs, cable totals, points, estimate and checks |
-| `GET /api/projects/:id/csv/:list` | `takeoff`, `runs`, `points`, `ferrule` or `estimate`; `?panel=<tag>` limits `ferrule` to one outstation |
+| `GET /api/projects/:id/summary` | Worked out: counts, runs, cable and containment totals, points, estimate and checks |
+| `GET /api/projects/:id/csv/:list` | `takeoff`, `runs`, `containment`, `points`, `ferrule` or `estimate`; `?panel=<tag>` limits `ferrule` to one outstation |
 | `POST /api/projects/:id/bid` | The bid pack as a PDF, also kept in the project's `exports` folder; `?for=client` gives the client's quotation |
 | `POST /api/projects/:id/drawings?name=<file>` | The PDF as the body; returns its register entry, which goes in the project's `files` with a sheet for each page |
 | `GET /api/projects/:id/drawings/:file` | The PDF |
 | `PUT /api/projects/:id/drawings/:file/pages/:page` | A JPEG of a page of a locked PDF, for the bid pack |
 | `GET /api/projects/:id/events` | Server-sent events: `saved`, with the version, on connecting and at each save |
+| `GET /api/paper` | `{ company, bid }`: your headed paper, and the terms, assumptions and exclusions new projects start with |
+| `PUT /api/paper` | Replaces it |
+| `POST /api/projects/:id/library` | New projects start with this one's types, cables, containment and rates |
 
 `src/core/model.ts` describes a project. Places on a sheet are in PDF points from its top left, as it's viewed. An item counts only when its `status` is `adopted`, so a program adding items should send them as `suggested` and leave the answer to a person.
 

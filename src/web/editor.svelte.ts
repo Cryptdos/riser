@@ -1,17 +1,18 @@
 /** The open project: every change goes through `edit`, which keeps the undo and saves. */
-import { type DeviceType, type Item, type PdfFile, type Project, type Sheet, newId, newType } from "../core/model";
-import { computeRuns } from "../core/runs";
+import { type Company, type DeviceType, type Item, type PdfFile, type Project, type Pt, type Sheet, newId, newType, noCompany } from "../core/model";
+import { computeRuns, routeLengths } from "../core/runs";
 import { checks } from "../core/checks";
 import { adopt, mergeSuggestions, revise } from "../core/link";
 import { type Family, isGeneric, legendName, readTitleBlock } from "../core/text";
 import { usualName } from "../core/presets";
 import { titleStrip } from "../core/strip";
-import { ApiError, at, loadProject, saveProject, upload } from "./api";
+import { ApiError, at, call, loadProject, saveProject, upload } from "./api";
 import { greySheet, openPdf, sheetText } from "./pdf";
 import { search } from "./detect";
 import { say } from "./ui.svelte";
 
-export type Tool = "select" | "example" | "exclude" | "place" | "scale" | "measure" | "run";
+export type Tool = "select" | "example" | "exclude" | "place" | "scale" | "measure" | "run" | "tray";
+/** The workbenches. */
 export type Tab = "drawings" | "takeoff" | "runs" | "points" | "estimate" | "bid";
 
 const unread = (e: unknown) => ((e as Error).name === "PasswordException" ? "it needs a password to open. Save a copy without one and add that" : (e as Error).message);
@@ -25,6 +26,18 @@ export class Editor {
   typeId = $state("");
   picked = $state.raw<string[]>([]);
   runKey = $state("");
+  routeId = $state("");
+  /** The line of the estimate, or the point, picked in its grid. */
+  lineKey = $state("");
+  /** What containment is drawn as next. */
+  kindId = $state("");
+  /** For the bar along the foot: where the pointer is, how far it's zoomed, how many are picked in a grid. */
+  pointer = $state.raw<Pt | null>(null);
+  zoom = $state(0);
+  gridPicked = $state(0);
+  savedAt = $state.raw<Date | null>(null);
+  /** The company the bids are from, one for every project. */
+  company = $state.raw<Company>(noCompany());
   tool = $state<Tool>("select");
   hidden = $state.raw<string[]>([]);
   busy = $state("");
@@ -34,7 +47,8 @@ export class Editor {
   canRedo = $state(false);
 
   runs = $derived.by(() => computeRuns(this.project));
-  checks = $derived.by(() => checks(this.project));
+  checks = $derived.by(() => checks(this.project, this.company));
+  lengths = $derived.by(() => new Map(routeLengths(this.project, this.runs.runs).map((r) => [r.routeId, r])));
   sheet = $derived.by(() => this.project.sheets.find((s) => s.id === this.sheetId));
   type = $derived.by(() => this.project.types.find((t) => t.id === this.typeId));
   /** Waiting for an answer on this sheet, those to look hardest at first. */
@@ -52,10 +66,11 @@ export class Editor {
   private events: EventSource | undefined;
 
   constructor(public readonly id: string, project: Project, private version: string) {
-    this.project = project;
+    this.project = Object.freeze(project);
     this.sheetId = project.sheets[0]?.id ?? "";
     if (project.sheets.length) this.tab = "takeoff";
     this.listen();
+    void this.loadCompany();
     document.addEventListener("visibilitychange", this.listen);
     window.addEventListener("pagehide", this.deaf);
     window.addEventListener("pageshow", this.listen);
@@ -78,6 +93,13 @@ export class Editor {
     this.events?.close();
     this.events = undefined;
   };
+  loadCompany = async () => {
+    try {
+      this.company = ((await (await call("/api/paper")).json()) as { company: Company }).company;
+    } catch {
+      // Only a note in Check rests on it.
+    }
+  };
   static async open(id: string): Promise<Editor> {
     const { project, version } = await loadProject(id);
     return new Editor(id, project, version);
@@ -92,7 +114,7 @@ export class Editor {
   async reload(why?: string) {
     clearTimeout(this.timer);
     const { project, version } = await loadProject(this.id);
-    this.project = project;
+    this.project = Object.freeze(project);
     this.version = version;
     this.undos = [];
     this.redos = [];
@@ -106,6 +128,8 @@ export class Editor {
     const p = this.project;
     if (!p.sheets.some((s) => s.id === this.sheetId)) this.sheetId = p.sheets[0]?.id ?? "";
     if (!p.types.some((t) => t.id === this.typeId)) this.typeId = "";
+    if (!p.routes.some((r) => r.id === this.routeId)) this.routeId = "";
+    if (!p.containment.some((k) => k.id === this.kindId)) this.kindId = p.containment[0]?.id ?? "";
     const ids = new Set(p.items.map((i) => i.id));
     if (this.picked.some((i) => !ids.has(i))) this.picked = this.picked.filter((i) => ids.has(i));
   }
@@ -120,7 +144,7 @@ export class Editor {
     }
     this.lastKey = key;
     this.redos = [];
-    this.project = next;
+    this.project = Object.freeze(next);
     this.settle();
     this.later();
   }
@@ -176,6 +200,7 @@ export class Editor {
     this.inFlight = (async () => {
       try {
         this.version = await saveProject(this.id, sent, this.version);
+        this.savedAt = new Date();
         if ((this.saving as string) === "saving") this.saving = "saved";
       } catch (e) {
         const clash = e instanceof ApiError && e.status === 409;
@@ -201,11 +226,20 @@ export class Editor {
   show(ids: string[]) {
     const first = this.project.items.find((i) => ids.includes(i.id));
     if (!first) return;
-    this.tab = "takeoff";
+    if (this.tab !== "runs") this.tab = "takeoff";
     this.sheetId = first.sheetId;
     this.picked = ids.filter((id) => this.project.items.find((i) => i.id === id)?.sheetId === first.sheetId);
-    this.runKey = "";
+    this.runKey = this.routeId = "";
     this.look = { ids: this.picked.slice(0, 1), n: (this.look?.n ?? 0) + 1 };
+  }
+  /** One thing at a time in the properties: a sheet, a type, items, a run or a length of containment. */
+  pick(what: { sheet?: string; type?: string; items?: string[]; run?: string; route?: string } = {}) {
+    if (what.sheet) this.sheetId = what.sheet;
+    this.typeId = what.type ?? "";
+    this.picked = what.items ?? [];
+    this.runKey = what.run ?? "";
+    this.routeId = what.route ?? "";
+    this.lineKey = "";
   }
 
   async addPdfs(files: File[]) {
@@ -359,6 +393,7 @@ export class Editor {
       p.sheets = p.sheets.filter((s) => s.id !== id);
       p.items = p.items.filter((i) => i.sheetId !== id);
       p.runs = p.runs.filter((r) => r.sheetId !== id);
+      p.routes = p.routes.filter((r) => r.sheetId !== id);
       for (const t of p.types) t.examples = t.examples.filter((e) => e.sheetId !== id);
     });
   }

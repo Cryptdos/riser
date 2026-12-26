@@ -1,4 +1,5 @@
-/** The cables a takeoff needs: each device's back to its outstation, along a bus, or to the nearest of another type. */
+/** The cables a takeoff needs: each device's back to its outstation, along a bus, or to the nearest of another type, by the containment drawn. */
+import { Network, shortWay } from "./containment";
 import { type CableRule, type DeviceType, type Item, type Project, type Pt, type Sheet, adopted, typeOf } from "./model";
 
 export interface Run {
@@ -14,6 +15,10 @@ export interface Run {
   pts: Pt[];
   /** Its route drawn by hand. */
   drawn: boolean;
+  /** Which of its legs are on containment, by route; unset where none is. */
+  on?: (string | undefined)[];
+  /** Metres of it on containment. */
+  onM?: number;
   bus?: string;
   /** Metres along the sheet; unset while the sheet has no scale. */
   routeM?: number;
@@ -82,49 +87,51 @@ export function resolver(p: Project) {
   return { all, byId, types, panels, risers, home, parent, panelOf, led };
 }
 
-/** A short way round all the devices from the outstation: nearest next, then untangled. */
-export function busOrder(start: Pt, items: Item[]): Item[] {
-  const left = [...items];
-  const out: Item[] = [];
-  let at: Pt = start;
-  while (left.length) {
-    const n = nearest(at, left)!;
-    left.splice(left.indexOf(n), 1);
-    out.push(n);
-    at = n;
-  }
-  const node = (i: number): Pt => (i < 0 ? start : out[i]!);
-  for (let pass = 0, better = true; better && pass < 40; pass++) {
-    better = false;
-    for (let i = 0; i < out.length - 1; i++)
-      for (let j = i + 1; j < out.length; j++) {
-        const now = right(node(i - 1), out[i]!) + (j + 1 < out.length ? right(out[j]!, out[j + 1]!) : 0);
-        const then = right(node(i - 1), out[j]!) + (j + 1 < out.length ? right(out[i]!, out[j + 1]!) : 0);
-        if (then < now - 1e-6) {
-          out.splice(i, j - i + 1, ...out.slice(i, j + 1).reverse());
-          better = true;
-        }
-      }
-  }
-  return out;
+/** A short way round all the devices from the outstation, square to the building. */
+export const busOrder = (start: Pt, items: Item[]): Item[] => shortWay(start, items, right);
+
+export interface Worked {
+  runs: Run[];
+  problems: RunProblem[];
+  /** Sheets whose containment is in pieces that don't meet. */
+  apart: string[];
+}
+const done = new WeakMap<Project, Worked>();
+/** Worked out once for each state of a project: nothing changes one in place once it's been worked out. */
+export function computeRuns(p: Project): Worked {
+  const had = Object.isFrozen(p) ? done.get(p) : undefined;
+  if (had) return had;
+  const w = work(p);
+  if (Object.isFrozen(p)) done.set(p, w);
+  return w;
 }
 
-export function computeRuns(p: Project): { runs: Run[]; problems: RunProblem[] } {
+function work(p: Project): Worked {
   const R = resolver(p);
   const sheets = new Map(p.sheets.map((s) => [s.id, s]));
   const runs: Run[] = [];
   const problems: RunProblem[] = [];
+  const nets = new Map<string, Network>();
+  const net = (sheetId: string): Network | undefined => {
+    if (!p.routes.some((r) => r.sheetId === sheetId)) return undefined;
+    const n = nets.get(sheetId) ?? new Network(p, sheetId);
+    nets.set(sheetId, n);
+    return n.empty ? undefined : n;
+  };
   const add = (rule: CableRule, item: Item, from: Item, extraM: number, bus?: string) => {
     const key = `${rule.id}:${item.id}`;
     const path = p.paths[key];
     const drawn = !!path && path.from === from.id && path.to === item.id;
     // The ends follow their devices; what's between was drawn.
-    const pts = drawn ? [{ x: from.x, y: from.y }, ...path.pts.slice(1, -1), { x: item.x, y: item.y }] : elbow(from, item);
-    const routeM = metres(pts, sheets.get(item.sheetId));
+    const way = drawn || rule.direct ? undefined : net(item.sheetId)?.way(from, item);
+    const pts = drawn ? [{ x: from.x, y: from.y }, ...path.pts.slice(1, -1), { x: item.x, y: item.y }] : (way?.pts ?? elbow(from, item));
+    const sheet = sheets.get(item.sheetId);
+    const routeM = metres(pts, sheet);
+    const onM = way && sheet?.scale ? way.on.reduce((s, r, i) => (r ? s + metres(pts.slice(i, i + 2), sheet)! : s), 0) : undefined;
     const qty = Math.max(1, rule.qty || 1);
-    const allowanceM = (rule.allowance || 0) + extraM;
+    const allowanceM = (item.allow?.[rule.id] ?? rule.allowance ?? 0) + extraM;
     runs.push({
-      key, sheetId: item.sheetId, cableId: rule.cableId, itemId: item.id, fromId: from.id, from: from.tag, to: item.tag, pts, drawn, ...(bus ? { bus } : {}),
+      key, sheetId: item.sheetId, cableId: rule.cableId, itemId: item.id, fromId: from.id, from: from.tag, to: item.tag, pts, drawn, ...(way ? { on: way.on } : {}), ...(onM === undefined ? {} : { onM }), ...(bus ? { bus } : {}),
       ...(routeM === undefined ? {} : { routeM, totalM: (routeM + allowanceM) * qty }), allowanceM, qty,
     });
   };
@@ -156,7 +163,8 @@ export function computeRuns(p: Project): { runs: Run[]; problems: RunProblem[] }
   }
   const count = new Map<string, number>();
   for (const b of buses.values()) {
-    const order = busOrder(b.home.at, b.on.map((x) => x.item));
+    const n = b.on.some((x) => x.rule.direct) ? undefined : net(b.home.at.sheetId);
+    const order = shortWay(b.home.at, b.on.map((x) => x.item), n ? (a, c) => n.cost(a, c) : right);
     const ruleOf = new Map(b.on.map((x) => [x.item.id, x.rule]));
     const max = p.cables.find((c) => c.id === b.cableId)?.busMax || order.length;
     for (let i = 0; i < order.length; i += max) {
@@ -177,7 +185,44 @@ export function computeRuns(p: Project): { runs: Run[]; problems: RunProblem[] }
       ...(routeM === undefined ? {} : { routeM, totalM: (routeM + (f.allowance || 0)) * qty }),
     });
   }
-  return { runs, problems };
+  for (const s of p.sheets) net(s.id);
+  return { runs, problems, apart: [...nets].filter(([, n]) => n.pieces > 1).map(([id]) => id) };
+}
+
+export interface RouteLength {
+  routeId: string;
+  /** Unset while its sheet has no scale. */
+  m?: number;
+  /** The most cables side by side anywhere along it. */
+  cables: number;
+}
+/** Each length of containment, and how full it gets. */
+export function routeLengths(p: Project, runs: Run[]): RouteLength[] {
+  const sheets = new Map(p.sheets.map((s) => [s.id, s]));
+  return p.routes.map((r) => {
+    const m = metres(r.pts, sheets.get(r.sheetId));
+    // Cables are counted at every place one gets on, off or turns: between two of those the number is the same.
+    const legs = runs.filter((x) => x.sheetId === r.sheetId && x.on).flatMap((x) => x.on!.flatMap((id, i) => (id === r.id ? [{ a: x.pts[i]!, b: x.pts[i + 1]!, n: x.qty }] : [])));
+    let cables = 0;
+    r.pts.slice(1).forEach((b, i) => {
+      const a = r.pts[i]!;
+      const len = Math.hypot(b.x - a.x, b.y - a.y);
+      if (!len) return;
+      const [ux, uy] = [(b.x - a.x) / len, (b.y - a.y) / len];
+      const along = (q: Pt) => (q.x - a.x) * ux + (q.y - a.y) * uy;
+      const aside = (q: Pt) => Math.abs((q.x - a.x) * uy - (q.y - a.y) * ux);
+      const steps = legs
+        .filter((l) => aside(l.a) < 1 && aside(l.b) < 1)
+        .flatMap((l) => {
+          const [s, e] = [along(l.a), along(l.b)].sort((x, y) => x - y) as [number, number];
+          return e - s < 0.1 || e < 0.1 || s > len - 0.1 ? [] : [{ at: s, n: l.n }, { at: e, n: -l.n }];
+        })
+        .sort((x, y) => x.at - y.at || x.n - y.n);
+      let now = 0;
+      for (const s of steps) cables = Math.max(cables, (now += s.n));
+    });
+    return { routeId: r.id, ...(m === undefined ? {} : { m: m + (r.allowance || 0) }), cables };
+  });
 }
 
 export interface CableTotal {
@@ -187,16 +232,43 @@ export interface CableTotal {
   /** Runs on sheets with no scale, so not in the metres. */
   unscaled: number;
   netM: number;
+  wastePct: number;
   /** With wastage, up to the next whole metre: what's priced. */
   orderM: number;
 }
+const order = (netM: number, wastePct: number) => Math.ceil(netM * (1 + wastePct / 100) - 1e-9);
 export function cableTotals(p: Project, runs: Run[]): CableTotal[] {
   return p.cables
     .map((c) => {
       const mine = runs.filter((r) => r.cableId === c.id);
       const netM = mine.reduce((s, r) => s + (r.totalM ?? 0), 0);
-      return { cableId: c.id, name: c.name, runs: mine.length, unscaled: mine.filter((r) => r.totalM === undefined).length, netM, orderM: Math.ceil(netM * (1 + (p.rates.wastePct || 0) / 100) - 1e-9) };
+      const wastePct = c.waste ?? p.rates.wastePct ?? 0;
+      return { cableId: c.id, name: c.name, runs: mine.length, unscaled: mine.filter((r) => r.totalM === undefined).length, netM, wastePct, orderM: order(netM, wastePct) };
     })
     .filter((t) => t.runs);
+}
+export interface ContainmentTotal {
+  kindId: string;
+  name: string;
+  byOthers: boolean;
+  lengths: number;
+  unscaled: number;
+  netM: number;
+  wastePct: number;
+  orderM: number;
+}
+export function containmentTotals(p: Project): ContainmentTotal[] {
+  const sheets = new Map(p.sheets.map((s) => [s.id, s]));
+  return p.containment
+    .map((k) => {
+      const mine = p.routes.filter((r) => r.kindId === k.id).map((r) => {
+        const m = metres(r.pts, sheets.get(r.sheetId));
+        return m === undefined ? undefined : m + (r.allowance || 0);
+      });
+      const netM = mine.reduce<number>((s, m) => s + (m ?? 0), 0);
+      const wastePct = k.waste ?? p.rates.wastePct ?? 0;
+      return { kindId: k.id, name: k.name, byOthers: !!k.byOthers, lengths: mine.length, unscaled: mine.filter((m) => m === undefined).length, netM, wastePct, orderM: order(netM, wastePct) };
+    })
+    .filter((t) => t.lengths);
 }
 export { typeOf };

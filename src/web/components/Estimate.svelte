@@ -1,81 +1,116 @@
 <script lang="ts">
+  /** The estimate as a priced bill: sections of lines, each rate built up from what it takes. The rates and the summary are in the properties. */
   import type { Editor } from "../editor.svelte";
-  import { newId } from "../../core/model";
-  import { type Section, estimate } from "../../core/estimate";
-  import { at, downloadFrom, send } from "../api";
-  import { say, trying } from "../ui.svelte";
-  import Num from "./Num.svelte";
+  import { type Price, type Project, newId } from "../../core/model";
+  import { type Line, MEASURED, estimate } from "../../core/estimate";
+  import { money, num, say } from "../ui.svelte";
+  import DataGrid, { type GCell, type GGroup, type GSet } from "./DataGrid.svelte";
 
   let { e }: { e: Editor } = $props();
   const p = $derived(e.project);
   const est = $derived(estimate(p));
-  const sections: Section[] = ["Devices", "Cables", "Points"];
-  const money = (x: number | undefined) => (x === undefined ? "" : x.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
-  const rates = [["labour", "Labour £/hour"], ["pointWired", "Wired point £ each"], ["pointNet", "Network point £ each"], ["wastePct", "Cable wastage %"], ["overheadPct", "Overheads %"], ["markupPct", "Mark-up %"]] as const;
+  const n = (x: number | undefined, edit: boolean, most = 2): GCell => ({ text: x === undefined ? "" : x.toLocaleString("en-GB", { minimumFractionDigits: most === 2 ? 2 : 0, maximumFractionDigits: most }), value: x === undefined ? "" : String(Math.round(x * 1e6) / 1e6), ...(x === undefined ? {} : { by: x }), edit });
+  const row = (l: Line) => {
+    const own = l.kind === "extra";
+    return {
+      id: l.key,
+      del: own,
+      ...(l.cost === undefined ? { mark: { level: "warn" as const, title: "Not priced yet" } } : {}),
+      cells: {
+        ref: { text: l.ref, grey: true },
+        what: { text: l.description, strong: true, edit: own || l.kind !== "points", title: l.detail ? `${l.description}: ${l.detail}` : l.description },
+        qty: { ...n(l.qty, own, 2), text: l.qty.toLocaleString("en-GB", { maximumFractionDigits: 2 }), title: own ? "" : `Measured: ${l.net.toLocaleString("en-GB", { maximumFractionDigits: 1 })} ${l.unit}. It comes from the takeoff` },
+        unit: { text: l.unit, edit: own },
+        supply: n(l.supply, true), hours: { ...n(l.hours, true, 4), title: "Hours for one" }, labour: n(l.labour, false), plant: n(l.plant, true), sub: n(l.sub, true),
+        waste: l.kind === "cable" || l.kind === "containment" ? { ...n(l.wastePct, true, 1) } : { text: "" },
+        each: n(l.cost, false), cost: { ...n(l.costTotal, false), strong: true },
+        markup: { ...n(l.markupPct, true, 1), grey: !l.ownMarkup, value: l.ownMarkup ? String(l.markupPct) : "", title: l.ownMarkup ? "This line's own. Clear it to use the project's" : "The project's. Type another for this line alone" },
+        sell: n(l.sell, false), price: l.cost === undefined ? { text: "Not priced", warn: true, by: -1 } : { ...n(l.sellTotal, false), strong: true },
+      } satisfies Record<string, GCell>,
+    };
+  };
+  // Sections for lines typed in are there from the start; what's measured, once there's some.
+  const names = $derived([...new Set([...est.sections.map((s) => s.name), ...p.sections])]);
+  const groups = $derived.by((): GGroup[] =>
+    names.map((name) => {
+      const s = est.sections.find((s) => s.name === name);
+      return { key: name, head: { label: `${s ? `${s.no}  ` : ""}${name}`, sub: s ? `${s.lines.length} ${s.lines.length === 1 ? "line" : "lines"}, cost £${money(s.cost)}` : "nothing in it", right: s ? `£${money(s.sell)}` : "", warn: !!s?.lines.some((l) => l.cost === undefined) }, rows: (s?.lines ?? []).map(row), empty: { hint: "Add a line…", cols: ["what", "qty", "unit", "supply", "hours", "plant", "sub"] } };
+    }),
+  );
+  /** Where a line's rate is kept: with its type, its cable, its containment, or the line typed in. */
+  const priceOf = (p: Project, id: string): (Price & { name?: string; description?: string; qty?: number; unit?: string }) | undefined =>
+    p.types.find((t) => t.id === id) ?? p.cables.find((c) => c.id === id) ?? p.containment.find((c) => c.id === id) ?? p.extras.find((x) => x.id === id) ?? (id === "wired" ? p.rates.wired : id === "net" ? p.rates.net : undefined);
+  const KEYS: Record<string, keyof Price> = { supply: "supply", hours: "hours", plant: "plant", sub: "sub", waste: "waste", markup: "markup" };
+  function set(list: GSet[]) {
+    let bad = 0;
+    e.edit((p) => {
+      for (const { row, col, value: v } of list) {
+        const x = priceOf(p, row.id)!;
+        const extra = p.extras.find((x) => x.id === row.id);
+        if (col === "what") {
+          if (extra) extra.description = v;
+          else if (v) x.name = v;
+          continue;
+        }
+        if (col === "unit") {
+          extra!.unit = v;
+          continue;
+        }
+        const y = num(v);
+        if (y !== undefined && !(y >= 0)) {
+          bad++;
+          continue;
+        }
+        if (col === "qty") extra!.qty = y ?? 0;
+        else {
+          const k = KEYS[col]!;
+          // Kept as hours for 100 m: shown for one, like every other line.
+          const per = k === "hours" && (p.cables.some((c) => c.id === row.id) || p.containment.some((c) => c.id === row.id)) ? 100 : 1;
+          if (y === undefined) delete x[k];
+          else x[k] = Math.round(y * per * 1e6) / 1e6;
+        }
+      }
+    });
+    if (bad) say("A rate is a number, 0 or more, or a sum such as 12*2.5", "error");
+  }
+  let adding = $state(false);
+  let name = $state("");
+  function section(ev: Event) {
+    ev.preventDefault();
+    const v = name.trim();
+    if (v && !names.includes(v)) e.edit((p) => p.sections.push(v));
+    name = "";
+    adding = false;
+  }
+  const spare = $derived(p.sections.filter((s) => !(MEASURED as readonly string[]).includes(s) && !p.extras.some((x) => x.section === s)));
 </script>
 
-<div class="page">
-  <div class="block">
-    <div class="row">
-      <h2 class="grow">Estimate</h2>
-      <button title="New projects start with these types, points, cables and rates" onclick={() => trying(async () => { await e.flush(); await send("POST", at(e.id, "/library")); say("New projects will start with these types, points, cables and rates", "good"); })}>Use for new projects</button>
-      <button onclick={() => trying(async () => { await e.flush(); await downloadFrom(at(e.id, "/csv/estimate")); })}>Export CSV</button>
-    </div>
-    <div class="rates">
-      {#each rates as [k, name] (k)}
-        <label class="field">{name}<Num value={p.rates[k]} onset={(v) => e.edit((p) => { if (k === "wastePct" || k === "overheadPct" || k === "markupPct") p.rates[k] = v ?? 0; else if (v === undefined) delete p.rates[k]; else p.rates[k] = v; })} /></label>
-      {/each}
-    </div>
-    <p class="muted">Leave a rate empty until you have it: an empty line is flagged, and 0 is free issue.</p>
-  </div>
-  <table class="grid">
-    <thead><tr><th style="width: 36%">Item</th><th class="n">Quantity</th><th>Unit</th><th class="n">Supply £</th><th class="n">Hours</th><th class="n">Cost £</th><th class="n">Price each £</th><th class="n">Price £</th><th></th></tr></thead>
-    <tbody>
-      {#each sections as s (s)}
-        {@const ls = est.lines.filter((l) => l.section === s)}
-        {#if ls.length}
-          <tr class="head"><td colspan="9">{s}</td></tr>
-          {#each ls as l (l.key)}
-            {@const t = p.types.find((t) => t.id === l.key)}
-            {@const c = p.cables.find((c) => c.id === l.key)}
-            <tr class:short={l.cost === undefined}>
-              <td>{l.description}<div class="muted">{l.detail}</div></td>
-              <td class="n">{l.qty.toLocaleString("en-GB")}</td><td>{l.unit}</td>
-              <td class="n">
-                {#if t}<Num value={t.supply} width="96px" label="Supply" onset={(v) => e.editType(t.id, (x) => (x.supply = v))} />
-                {:else if c}<Num value={c.supply} width="96px" label="Supply a metre" onset={(v) => e.edit((p) => (p.cables.find((x) => x.id === c.id)!.supply = v))} />
-                {:else}{money(l.supply)}{/if}
-              </td>
-              <td class="n">
-                {#if t}<Num value={t.hours} width="80px" label="Hours each" onset={(v) => e.editType(t.id, (x) => (x.hours = v))} />
-                {:else if c}<div class="row" style="justify-content: end"><Num value={c.hours} width="80px" label="Hours for 100 metres" onset={(v) => e.edit((p) => (p.cables.find((x) => x.id === c.id)!.hours = v))} /></div><div class="muted">per 100 m</div>{/if}
-              </td>
-              <td class="n">{money(l.costTotal)}</td><td class="n">{money(l.sell)}</td><td class="n">{l.cost === undefined ? "Not priced" : money(l.sellTotal)}</td><td></td>
-            </tr>
-          {/each}
-        {/if}
-      {/each}
-      <tr class="head"><td colspan="9">Other items <button class="small" onclick={() => e.edit((p) => p.extras.push({ id: newId(), description: "New item", qty: 1, unit: "item" }))}>+ Item</button></td></tr>
-      {#each p.extras as x, n (x.id)}
-        {@const l = est.lines.find((l) => l.key === x.id)}
-        <tr class:short={x.rate === undefined}>
-          <td><input value={x.description} aria-label="Description" onchange={(ev) => e.edit((p) => (p.extras[n]!.description = ev.currentTarget.value.trim()))} /></td>
-          <td class="n"><Num value={x.qty} width="76px" label="Quantity" onset={(v) => e.edit((p) => (p.extras[n]!.qty = v ?? 0))} /></td>
-          <td><input style="width: 60px" value={x.unit} aria-label="Unit" onchange={(ev) => e.edit((p) => (p.extras[n]!.unit = ev.currentTarget.value.trim()))} /></td>
-          <td class="n"><Num value={x.rate} width="96px" label="Cost each" onset={(v) => e.edit((p) => (p.extras[n]!.rate = v))} /></td>
-          <td></td><td class="n">{money(l?.costTotal)}</td><td class="n">{money(l?.sell)}</td><td class="n">{x.rate === undefined ? "Not priced" : money(l?.sellTotal)}</td>
-          <td><button class="quiet small" aria-label="Remove {x.description}" onclick={() => e.edit((p) => p.extras.splice(n, 1))}>✕</button></td>
-        </tr>
-      {/each}
-      <tr class="total"><td>Total, excluding VAT</td><td></td><td></td><td></td><td class="n">{est.hours.toFixed(1)}</td><td class="n">{money(est.cost)}</td><td></td><td class="n">{money(est.sell)}</td><td></td></tr>
-    </tbody>
-  </table>
-  {#if est.unpriced.length}<p class="note warn" style="margin-top: 12px">{est.unpriced.length} {est.unpriced.length === 1 ? "line isn't" : "lines aren't"} priced, so the total is short.</p>{/if}
-</div>
+<DataGrid
+  label="Estimate" store="estimate" {groups} oncells={set}
+  cols={[{ key: "ref", label: "Ref", w: 46 }, { key: "what", label: "Description", w: 209 }, { key: "qty", label: "Qty", w: 58, num: true }, { key: "unit", label: "Unit", w: 44 }, { key: "supply", label: "Material £", w: 80, num: true }, { key: "hours", label: "Hours", w: 54, num: true }, { key: "labour", label: "Labour £", w: 74, num: true }, { key: "plant", label: "Plant £", w: 60, num: true }, { key: "sub", label: "Sub £", w: 60, num: true }, { key: "waste", label: "Waste %", w: 70, num: true }, { key: "each", label: "Each £", w: 70, num: true }, { key: "cost", label: "Cost £", w: 82, num: true }, { key: "markup", label: "Profit %", w: 68, num: true }, { key: "sell", label: "Sell ea £", w: 78, num: true }, { key: "price", label: "Price £", w: 90, num: true }]}
+  choices={(_, c) => (c === "unit" ? ["no.", "item", "m", "days", "hours", "sum"] : undefined)}
+  onempty={(g, v) => {
+    const id = newId();
+    const x = Object.fromEntries(["supply", "hours", "plant", "sub"].flatMap((k) => { const y = num(v[k] ?? ""); return y !== undefined && y >= 0 ? [[k, y]] : []; }));
+    const qty = num(v.qty ?? "");
+    e.edit((p) => p.extras.push({ id, section: g.key, description: v.what ?? "New line", qty: qty !== undefined && qty >= 0 ? qty : 1, unit: v.unit ?? "item", ...x }));
+    return id;
+  }}
+  ondelete={(rows) => e.edit((p) => (p.extras = p.extras.filter((x) => !rows.some((r) => r.id === x.id))))}
+  onpick={(rows) => { e.gridPicked = rows.length; e.lineKey = rows[0]?.id ?? ""; }}
+  count="{est.hours.toLocaleString('en-GB', { maximumFractionDigits: 1 })} hours, cost £{money(est.cost)}, price £{money(est.sell)}"
+>
+  {#snippet tools()}
+    {#if adding}
+      <!-- svelte-ignore a11y_autofocus -->
+      <form class="row" onsubmit={section}><input bind:value={name} autofocus placeholder="Section's name" aria-label="Section's name" onkeydown={(ev) => ev.key === "Escape" && (adding = false)} /><button class="small">Add</button></form>
+    {:else}<button class="small" onclick={() => (adding = true)}>+ Section</button>{/if}
+    {#if spare.length}<select class="spare" value="" aria-label="Remove an empty section" onchange={(ev) => { const s = ev.currentTarget.value; ev.currentTarget.value = ""; e.edit((p) => (p.sections = p.sections.filter((x) => x !== s))); }}><option value="" disabled>Remove an empty section…</option>{#each spare as s (s)}<option>{s}</option>{/each}</select>{/if}
+    {#if est.unpriced.length}<span class="pill wait">{est.unpriced.length} {est.unpriced.length === 1 ? "line" : "lines"} not priced, so the total is short</span>{/if}
+  {/snippet}
+</DataGrid>
 
 <style>
-  .rates { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 0 12px; max-width: 980px; }
-  .head td { font-weight: 600; background: var(--raised); }
-  .total td { font-weight: 700; border-top: 2px solid var(--text-3); }
-  .short td:nth-child(8) { color: var(--warn); }
+  .spare { font-size: 12px; padding: 1px 4px; }
+  form input { padding: 1px 6px; }
 </style>

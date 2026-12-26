@@ -3,11 +3,11 @@
   import type { Pricing } from "../../core/model";
   import { at, call, download } from "../api";
   import { pageJpeg } from "../pdf";
-  import { say, trying } from "../ui.svelte";
+  import { trying } from "../ui.svelte";
   import { estimate, quoted } from "../../core/estimate";
-  import Num from "./Num.svelte";
+  import PropGrid, { type PropRow } from "./PropGrid.svelte";
 
-  let { e }: { e: Editor } = $props();
+  let { e, oncompany }: { e: Editor; oncompany: () => void } = $props();
   const p = $derived(e.project);
   const b = $derived(p.bid);
   let url = $state("");
@@ -30,6 +30,7 @@
     making = true;
     await trying(async () => {
       await e.flush();
+      await e.loadCompany();
       if (e.saving !== "saved") throw new Error("The project isn't saved, so the pack would be out of date");
       const of = e.project;
       // A locked PDF can't be copied into another, so its page goes in as a picture.
@@ -46,70 +47,45 @@
     making = false;
   }
   $effect(() => () => void (url && URL.revokeObjectURL(url)));
-  /** Any picture the browser can read, an SVG too, kept as a PNG no bigger than it prints. */
-  async function logo(f: File | undefined) {
-    if (!f) return;
-    const src = URL.createObjectURL(f);
-    try {
-      const i = new Image();
-      i.src = src;
-      await i.decode();
-      const [w, h] = [i.naturalWidth || 800, i.naturalHeight || 300];
-      const k = f.type === "image/svg+xml" ? 1200 / Math.max(w, h) : Math.min(1, 1200 / Math.max(w, h));
-      const c = document.createElement("canvas");
-      c.width = Math.round(w * k);
-      c.height = Math.round(h * k);
-      c.getContext("2d")!.drawImage(i, 0, 0, c.width, c.height);
-      const png = c.toDataURL("image/png");
-      e.edit((p) => (p.company.logo = png));
-    } catch {
-      say(`${f.name} isn't a picture that can be read: use a PNG, JPEG or SVG`, "error");
-    } finally {
-      URL.revokeObjectURL(src);
-    }
-  }
+
+  const text = (key: "title" | "reference" | "issue" | "to" | "valid" | "returnBy" | "scope" | "terms", cat: string, label: string, more: { area?: boolean; hint?: string; why?: string } = {}): PropRow => ({ key, cat, label, kind: more.area ? "area" : "text", value: b[key] ?? "", ...(more.hint ? { hint: more.hint } : {}), ...(more.why ? { why: more.why } : {}), set: (v: string) => e.edit((p) => (p.bid[key] = v)) });
+  const list = (key: "assumptions" | "exclusions", label: string): PropRow => ({ key, cat: SHARED, label, kind: "area", value: b[key].join("\n"), hint: "One to a line", why: "One to a line.", set: (v) => e.edit((p) => (p.bid[key] = lines(v))) });
+  const SHARED = "In both PDFs";
+  const rows = $derived.by((): PropRow[] => [
+    text("title", SHARED, "Title"),
+    text("to", SHARED, "Prepared for", { area: true }),
+    text("reference", SHARED, "Reference"),
+    text("issue", SHARED, "Issue"),
+    text("scope", SHARED, "Scope", { area: true }),
+    list("assumptions", "Assumptions"),
+    list("exclusions", "Exclusions"),
+    ...(kind === "client"
+      ? [
+          { key: "price", cat: "Client quotation only", label: "Price to quote", kind: "number", unit: "£", value: b.price, hint: est.unpriced.length ? "To be confirmed" : pounds(est.sell).slice(1), set: (v) => e.edit((p) => { if (v === undefined) delete p.bid.price; else p.bid.price = v; }), why: est.unpriced.length ? `Excluding VAT. ${est.unpriced.length} ${est.unpriced.length === 1 ? "line of the estimate has" : "lines of the estimate have"} no price yet: finish it, or type the price here.` : "Excluding VAT. Empty, it's the estimate's total." } satisfies PropRow,
+          text("valid", "Client quotation only", "Valid for", { hint: "30 days" }),
+          { key: "counts", cat: "Client quotation only", label: "List device counts", kind: "tick", value: b.counts !== false, set: (v) => e.edit((p) => (p.bid.counts = v)) } satisfies PropRow,
+          text("terms", "Client quotation only", "Terms", { area: true }),
+        ]
+      : [
+          { key: "pricing", cat: "Detailed pack only", label: "Prices", kind: "select", value: b.pricing, options: pricing.map(([v, label]) => ({ v, label })), set: (v) => e.edit((p) => (p.bid.pricing = v as Pricing)), why: pricing.find(([v]) => v === b.pricing)![2] } satisfies PropRow,
+          text("returnBy", "Detailed pack only", "Return by"),
+          ...([["devices", "Device schedule"], ["runs", "Cables, containment"], ["points", "Points schedule"], ["drawings", "Marked-up drawings"]] as const).map(([key, label]): PropRow => ({ key, cat: "Detailed pack only", label, kind: "tick", value: b[key], set: (v) => e.edit((p) => (p.bid[key] = v)) })),
+        ]),
+    { key: "client", cat: "Project", label: "Client", kind: "text", value: p.client, set: (v) => e.edit((p) => (p.client = v)) },
+    { key: "site", cat: "Project", label: "Site", kind: "area", value: p.site, set: (v) => e.edit((p) => (p.site = v)) },
+    { key: "number", cat: "Project", label: "Number", kind: "text", value: p.number, set: (v) => e.edit((p) => (p.number = v)) },
+    { key: "co", cat: "Your company", label: "From", kind: "read", value: e.company.name || "Not set", warn: !e.company.name, why: "Your name, logo and contact details are in Settings, the same for every project." },
+    { key: "coset", cat: "Your company", kind: "acts", acts: [{ label: "Company settings…", run: oncompany }] },
+  ]);
 </script>
 
 <div class="split">
-  <div class="page left">
+  <div class="left">
     <div class="kinds">
       <button class:on={kind === "client"} aria-pressed={kind === "client"} onclick={() => (kind = "client")}><b>Client quotation</b><span class="muted">A page or two on your headed paper, with one price</span></button>
       <button class:on={kind === "pack"} aria-pressed={kind === "pack"} onclick={() => (kind = "pack")}><b>Detailed pack</b><span class="muted">Every schedule and the marked-up drawings</span></button>
     </div>
-    <label class="field">Title<input value={b.title} onchange={(ev) => e.edit((p) => (p.bid.title = ev.currentTarget.value.trim()))} /></label>
-    <div class="two">
-      {#each [["reference", "Reference"], ["issue", "Issue"], ["to", "Prepared for"], kind === "client" ? ["valid", "Valid for"] : ["returnBy", "Return by"]] as [k, label] (k)}
-        <label class="field">{label}<input value={b[k as "to"] ?? ""} placeholder={k === "valid" ? "30 days" : ""} onchange={(ev) => e.edit((p) => (p.bid[k as "to"] = ev.currentTarget.value.trim()))} /></label>
-      {/each}
-    </div>
-    {#if kind === "client"}
-      <h4>Price</h4>
-      <label class="field">Price to quote, £ excluding VAT<Num value={b.price} onset={(v) => e.edit((p) => { if (v === undefined) delete p.bid.price; else p.bid.price = v; })} /></label>
-      <p class="muted" style="margin: -4px 0 8px">{est.unpriced.length ? `The estimate isn't finished: ${est.unpriced.length} ${est.unpriced.length === 1 ? "line has" : "lines have"} no price. Finish it, or type the price here.` : `Left empty, it's the estimate's ${pounds(est.sell)}.`}</p>
-      <label class="tick"><input type="checkbox" checked={b.counts !== false} onchange={(ev) => e.edit((p) => (p.bid.counts = ev.currentTarget.checked))} />List how many of each device</label>
-    {:else}
-      <h4>Prices</h4>
-      {#each pricing as [v, label, plain] (v)}
-        <label class="tick"><input type="radio" name="pricing" checked={b.pricing === v} onchange={() => e.edit((p) => (p.bid.pricing = v))} />{label}<span class="muted">, {plain}</span></label>
-      {/each}
-      <h4 style="margin-top: 10px">In the pack</h4>
-      {#each [["devices", "Device schedule"], ["runs", "Cable schedule"], ["points", "Points schedule"], ["drawings", "Marked-up drawings"]] as const as [k, label] (k)}
-        <label class="tick"><input type="checkbox" checked={b[k]} onchange={(ev) => e.edit((p) => (p.bid[k] = ev.currentTarget.checked))} />{label}</label>
-      {/each}
-    {/if}
-    <label class="field" style="margin-top: 10px">Scope<textarea rows="4" value={b.scope} onchange={(ev) => e.edit((p) => (p.bid.scope = ev.currentTarget.value.trim()))}></textarea></label>
-    <label class="field">Assumptions, one to a line<textarea rows="4" value={b.assumptions.join("\n")} onchange={(ev) => e.edit((p) => (p.bid.assumptions = lines(ev.currentTarget.value)))}></textarea></label>
-    <label class="field">Exclusions, one to a line<textarea rows="4" value={b.exclusions.join("\n")} onchange={(ev) => e.edit((p) => (p.bid.exclusions = lines(ev.currentTarget.value)))}></textarea></label>
-    {#if kind === "client"}<label class="field">Terms<textarea rows="3" value={b.terms ?? ""} onchange={(ev) => e.edit((p) => (p.bid.terms = ev.currentTarget.value.trim()))}></textarea></label>{/if}
-    <h3 style="margin: 14px 0 8px">Your headed paper</h3>
-    <label class="field">Logo<input type="file" accept="image/*" onchange={(ev) => { void logo(ev.currentTarget.files?.[0]); ev.currentTarget.value = ""; }} /></label>
-    {#if p.company.logo}<div class="row" style="margin-bottom: 8px"><img src={p.company.logo} alt="Logo" height="36" /><button class="small" onclick={() => e.edit((p) => delete p.company.logo)}>Remove</button></div>{/if}
-    {#each [["name", "Company"], ["contact", "Contact"], ["phone", "Phone"], ["email", "Email"]] as const as [k, label] (k)}
-      <label class="field">{label}<input value={p.company[k]} onchange={(ev) => e.edit((p) => (p.company[k] = ev.currentTarget.value.trim()))} /></label>
-    {/each}
-    <label class="field">Address<textarea rows="3" value={p.company.address} onchange={(ev) => e.edit((p) => (p.company.address = ev.currentTarget.value.trim()))}></textarea></label>
-    <label class="field">Foot of the page<textarea rows="2" placeholder="Company and VAT numbers, registered office" value={p.company.foot ?? ""} onchange={(ev) => e.edit((p) => (p.company.foot = ev.currentTarget.value.trim()))}></textarea></label>
-    <div class="row"><label class="row">Colour <input type="color" value={p.company.colour ?? "#17456b"} onchange={(ev) => e.edit((p) => (p.company.colour = ev.currentTarget.value))} /></label><span class="grow"></span><button class="small" onclick={() => trying(async () => { await e.flush(); await call(at(e.id, "/library?only=company"), { method: "POST" }); say("New projects start with this paper", "good"); })}>Use for new projects</button></div>
+    <PropGrid {rows} store="bid" />
   </div>
   <div class="view">
     <div class="row bar">
@@ -124,14 +100,13 @@
 </div>
 
 <style>
-  .split { display: grid; grid-template-columns: 370px 1fr; height: 100%; }
-  .left { border-right: 1px solid var(--line); }
-  .kinds { display: grid; gap: 6px; margin-bottom: 14px; }
+  .split { display: grid; grid-template-columns: 400px 1fr; height: 100%; }
+  .split > * { min-height: 0; }
+  .left { border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+  .kinds { display: grid; gap: 6px; padding: 10px; border-bottom: 1px solid var(--line); }
   .kinds button { display: grid; gap: 2px; text-align: left; padding: 8px 11px; white-space: normal; }
-  h4 { margin: 4px 0 6px; }
   .view { display: flex; flex-direction: column; min-width: 0; background: var(--desk); }
   .bar { padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--line); }
   iframe { flex: 1; border: 0; }
   .empty { margin: 40px auto; }
-  input[type="radio"] { margin: 0 6px 0 0; vertical-align: -2px; }
 </style>

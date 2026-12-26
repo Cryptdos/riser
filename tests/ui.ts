@@ -16,7 +16,7 @@ const dir = await mkdtemp(join(tmpdir(), "riser-ui-"));
 const port = 4950;
 const root = `http://127.0.0.1:${port}`;
 const server = Bun.spawn([...(process.env.RISER ? [process.env.RISER] : ["bun", "src/server/main.ts"]), "--port", String(port), "--projects", join(dir, "projects"), "--no-open"], { stdout: "ignore", stderr: "inherit" });
-const browser = await puppeteer.launch({ executablePath: chrome, headless: true, args: ["--no-sandbox"], defaultViewport: { width: 1500, height: 900 } });
+const browser = await puppeteer.launch({ executablePath: chrome, headless: true, args: ["--no-sandbox"], defaultViewport: { width: 1600, height: 900 } });
 let failed = 0;
 const ok = (what: string, got: unknown, want: unknown = true) => {
   const good = JSON.stringify(got) === JSON.stringify(want);
@@ -39,7 +39,7 @@ try {
     await Bun.sleep(100);
   };
   const shot = async (n: string) => { if (process.env.SHOTS) await pg.screenshot({ path: join(process.env.SHOTS, `${n}.png`) }); };
-  const id = () => pg.evaluate(() => location.hash.slice(4));
+  const id = () => pg.evaluate(() => location.hash.slice(4).split("/")[0]!);
   const state = async (): Promise<Project> => {
     await Bun.sleep(250);
     await pg.waitForFunction(() => !document.body.innerText.includes("Saving…"));
@@ -63,19 +63,45 @@ try {
     await pg.mouse.up();
     await Bun.sleep(150);
   };
-  const pick = async (label: string, value: string, sel = "aside.right select") =>
-    pg.evaluate((label, value, sel) => {
-      const s = [...document.querySelectorAll<HTMLSelectElement>(sel)].filter((x) => (x.getAttribute("aria-label") ?? x.closest("label")?.innerText ?? "").startsWith(label)).at(-1)!;
-      s.value = [...s.options].find((o) => o.text.trim().startsWith(value))!.value;
-      s.dispatchEvent(new Event("change", { bubbles: true }));
-    }, label, value, sel).then(() => Bun.sleep(120));
+  /** A row of a property grid, by its name: the last of them, as a type's cables have the same names. */
+  const prop = (label: string, value: string | boolean) =>
+    pg.evaluate((label, value) => {
+      const row = [...document.querySelectorAll<HTMLElement>(".pgrid .row")].filter((x) => x.querySelector("label")!.textContent === label && x.querySelector("input, select, textarea")).at(-1);
+      if (!row) throw new Error(`No ${label} in the properties`);
+      const x = row.querySelector<HTMLInputElement | HTMLSelectElement>("input, select, textarea")!;
+      if (x instanceof HTMLSelectElement) x.value = [...x.options].find((o) => o.text.trim().startsWith(value as string))!.value;
+      else if (typeof value === "boolean") x.checked = value;
+      else x.value = value;
+      x.dispatchEvent(new Event("change", { bubbles: true }));
+    }, label, value).then(() => Bun.sleep(150));
+  const says = (label: string) => pg.evaluate((label) => [...document.querySelectorAll<HTMLElement>(".pgrid .row")].find((x) => x.querySelector("label")!.textContent === label)?.querySelector<HTMLElement>(".read")?.innerText, label);
+  /** A grid's cell, by some of its row's words and its column. */
+  const cell = async (row: string, col: string) => {
+    const at = await pg.evaluate((row, col) => {
+      const x = [...document.querySelectorAll<HTMLElement>(".dgrid tbody tr:not(.ghead)")].find((r) => r.innerText.includes(row))?.querySelector(`[data-col=${col}]`);
+      if (!x) throw new Error(`No ${row} in the grid`);
+      x.scrollIntoView({ block: "nearest" });
+      const b = x.getBoundingClientRect();
+      return [b.x + 12, b.y + b.height / 2] as [number, number];
+    }, row, col);
+    await pg.mouse.click(...at);
+    await Bun.sleep(80);
+  };
+  const bench = (t: string) => click(t, ".benches button");
+  const review = () => pg.$eval(".review b", (x) => (x as HTMLElement).innerText);
+  const keys = async (mod: "Control" | "Alt" | "Shift", k: string) => {
+    await pg.keyboard.down(mod);
+    await pg.keyboard.press(k as "z");
+    await pg.keyboard.up(mod);
+    await Bun.sleep(150);
+  };
   const write = async (name: string, bytes: Uint8Array) => {
     const f = join(dir, name);
     await Bun.write(f, bytes);
     return f;
   };
-  const upload = async (file: string, nth = 0) => {
-    await (await pg.$$("input[type=file]"))[nth]!.uploadFile(file);
+  const upload = async (file: string) => {
+    await (await pg.$("input[data-pdfs]"))!.uploadFile(file);
     await idle();
   };
   const start = async (name: string, file: string) => {
@@ -86,12 +112,13 @@ try {
     await click("Create project");
     await pg.waitForSelector(".drop");
     await upload(file);
-    await click("Takeoff");
+    await bench("Takeoff");
+    await pg.waitForSelector(".viewer");
     await idle();
   };
   const takeOff = async (pattern: string) => {
-    await pg.waitForFunction((p) => [...document.querySelectorAll("aside.left button")].some((x) => (x as HTMLElement).innerText.startsWith(p)), {}, pattern);
-    await click(pattern, "aside.left button");
+    await pg.waitForFunction((p) => [...document.querySelectorAll(".browser button")].some((x) => (x as HTMLElement).innerText.startsWith(p)), {}, pattern);
+    await click(pattern, ".browser button");
     await idle();
   };
   const example = async (x: number, y: number) => {
@@ -107,10 +134,10 @@ try {
     ok("title block read", [p.sheets[0]!.number, p.sheets[0]!.title, p.sheets[0]!.rev, p.sheets[0]!.statedScale], ["EX-M-101", "LEVEL 1 CONTROLS LAYOUT", "P1", "1:50 @ A1"]);
     ok("sheet the way it's viewed", [p.sheets[0]!.w, p.sheets[0]!.h], [1200, 800]);
     await takeOff("VAV-*");
-    ok("tags found", await pg.$eval(".review b", (x) => (x as HTMLElement).innerText), "4 to review");
+    ok("tags found", await review(), "4 to review");
     await example(VAVS[0]!.x, VAVS[0]!.y);
     await shot(`${name}-found`);
-    ok("the one with no tag found too", await pg.$eval(".review b", (x) => (x as HTMLElement).innerText), "5 to review");
+    ok("the one with no tag found too", await review(), "5 to review");
     await click("Adopt the");
     await pg.keyboard.press("a");
     await pg.keyboard.press("a");
@@ -130,8 +157,15 @@ try {
     ok("outstation suggested", (await state()).items.filter((i) => i.tag === OUTSTATION.tag).length, 1);
     await click("Adopt all 1");
     ok("taken as an outstation", (await state()).types[1]!.kind, "panel");
-    await click("Variable air volume box", "aside.left button");
+    await click("Variable air volume box", ".browser button");
     await click("+ Cable");
+    ok("the browser folds out of the way", await pg.evaluate(async () => {
+      (document.querySelector("[aria-label='Fold the browser away']") as HTMLElement).click();
+      await new Promise((f) => setTimeout(f, 80));
+      const gone = !document.querySelector(".browser");
+      [...document.querySelectorAll("button")].find((b) => b.innerText.toUpperCase().includes("BROWSER"))!.click();
+      return gone;
+    }));
     let s = await summary();
     ok("a run each, with no scale to measure by", [s.runs.length, s.cables[0].unscaled], [5, 5]);
 
@@ -140,9 +174,9 @@ try {
     await click("Set scale");
     await pg.mouse.click(...(await on(120, 700)));
     await pg.mouse.click(...(await on(520, 700)));
-    await pg.waitForSelector("dialog input");
-    await pg.type("dialog input", "8");
-    await click("Set scale", "dialog button");
+    await pg.waitForSelector("input[aria-label=Metres]");
+    await pg.type("input[aria-label=Metres]", "8");
+    await click("Set scale", "form button");
     s = await summary();
     // 700 + 300 points at 20 mm each, and 3 m allowed.
     ok("measured", Math.abs(s.runs.find((r: any) => r.to === "VAV-01-001").totalM - 23) < 0.2);
@@ -150,15 +184,15 @@ try {
     // Bend a route, and undo it.
     await pg.mouse.click(...(await on(450, OUTSTATION.y)));
     await Bun.sleep(200);
-    ok("run picked", await pg.evaluate(() => (document.querySelector("aside.right") as HTMLElement).innerText.includes("Route, square")));
+    ok("run picked", await says("Route"), "Square to the building");
     const mid = await pg.$eval("circle.mid", (c) => { const r = c.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2] as [number, number]; });
     await drag(mid, [mid[0], mid[1] + 60]);
     p = await state();
     ok("route drawn by hand", Object.keys(p.paths).length, 1);
     await shot("route");
-    await click("↶");
+    await keys("Control", "z");
     ok("undone as one", Object.keys((await state()).paths).length, 0);
-    await click("↷");
+    await keys("Control", "y");
     ok("and redone", Object.keys((await state()).paths).length, 1);
     await click("Back to right-angle");
     ok("back to right-angle", Object.keys((await state()).paths).length, 0);
@@ -177,13 +211,12 @@ try {
     // One beside every, on a cable to its own.
     await pg.keyboard.press("Escape");
     await click("+ Device");
-    await pg.$eval("aside.right input[aria-label=Name]", (x) => { x.value = "Supply air sensor"; x.dispatchEvent(new Event("change", { bubbles: true })); });
-    await pg.evaluate(() => { const x = [...document.querySelectorAll("aside.right label")].find((l) => (l as HTMLElement).innerText.startsWith("Code"))!.querySelector("input")!; x.value = "SAT"; x.dispatchEvent(new Event("change", { bubbles: true })); });
-    await Bun.sleep(150);
+    await prop("Name", "Supply air sensor");
+    await prop("Code", "SAT");
     await click("+ Cable");
-    await pick("Runs to", "to the nearest Variable");
-    await pick("One beside every", "Variable");
-    await click("Add", "aside.right button");
+    await prop("Goes", "To the nearest Variable");
+    await prop("One beside every", "Variable");
+    await click("Add them");
     p = await state();
     await shot("beside");
     ok("a sensor to every VAV", adopted(p, "SAT").map((i) => i.tag).sort(), ["VAV-01-001-SAT", "VAV-01-002-SAT", "VAV-01-003-SAT", "VAV-01-004-SAT", "VAV-A01-SAT"]);
@@ -198,15 +231,50 @@ try {
     s = await summary();
     ok("run drawn", Math.abs(s.runs.at(-1).routeM - 4) < 0.1);
 
+    // Containment, which the cables then follow: along the middle and down to the outstation.
+    await pg.keyboard.press("Escape");
+    await bench("Runs");
+    await Bun.sleep(400);
+    await pg.keyboard.press("f");
+    await Bun.sleep(100);
+    const before = (await summary()).runs.find((r: any) => r.to === "VAV-01-003");
+    await click("Containment", ".two button");
+    for (const at of [[120, 200], [820, 203]] as const) await pg.mouse.click(...(await on(...at)));
+    await pg.mouse.click(...(await on(822, 400)));
+    await pg.keyboard.press("Enter");
+    // A branch, ending near the first: it joins.
+    await pg.mouse.click(...(await on(520, 150)));
+    await pg.mouse.click(...(await on(521, 196)));
+    await pg.keyboard.press("Enter");
+    await pg.keyboard.press("Escape");
+    p = await state();
+    ok("containment drawn, kept square and joined", p.routes.map((r) => r.pts.map((q) => [Math.round(q.x / 10) * 10, Math.round(q.y / 10) * 10])), [[[120, 200], [820, 200], [820, 400]], [[520, 150], [520, 200]]]);
+    s = await summary();
+    const after = s.runs.find((r: any) => r.to === "VAV-01-003");
+    ok("cables follow it", [before.onM, after.onM > 8, after.routeM >= after.onM], [undefined, true, true]);
+    ok("and it's measured itself", Math.abs(s.containment[0].netM - 19) < 0.5);
+    await shot("runs");
+    // A cell of the grid, typed over: this run's own allowance.
+    await cell("VAV-01-003", "allow");
+    await pg.keyboard.type("2.5*2");
+    await pg.keyboard.press("Enter");
+    ok("a sum typed in a cell", (await summary()).runs.find((r: any) => r.to === "VAV-01-003" && r.from.startsWith("OS")).allowanceM, 5);
+    await click("Containment routes");
+    ok("containment in its grid", await pg.evaluate(() => (document.querySelector(".dgrid") as HTMLElement).innerText.includes("Route 1")));
+    ok("the footer says where things are", await pg.$eval("footer", (x) => /picked.*Sheet 1 \/ 1.*%.*Saved/s.test((x as HTMLElement).innerText)));
+
     // Changed elsewhere while it's open.
     const url = `${root}/api/projects/${await id()}`;
     const theirs = await (await fetch(url)).json() as Project;
     await fetch(url, { method: "PUT", body: JSON.stringify({ ...theirs, client: "Changed elsewhere" }) });
     await Bun.sleep(600);
-    await click("Drawings");
-    ok("loaded again when changed elsewhere", await pg.evaluate(() => [...document.querySelectorAll("input")].some((x) => x.value === "Changed elsewhere")));
+    await bench("Points");
+    await keys("Alt", "6");
+    ok("loaded again when changed elsewhere, and Alt and a number changes workbench", await pg.evaluate(() => [...document.querySelectorAll("input")].some((x) => x.value === "Changed elsewhere")));
+    await bench("Drawings");
 
     // A new revision.
+    await cell("EX-M-101", "title");
     const [chooser] = await Promise.all([pg.waitForFileChooser(), pg.evaluate(() => [...document.querySelectorAll("button")].find((b) => b.innerText.startsWith("New revision"))!.dispatchEvent(new MouseEvent("click", { bubbles: true })))]);
     await chooser.accept([await write("rev.pdf", await sheet({ rev: "P2", shift: 40, gone: "VAV-01-003" }))]);
     await idle();
@@ -216,19 +284,56 @@ try {
     ok("moved with its symbol", Math.abs(p.items.find((i) => i.tag === "VAV-01-002")!.x - VAVS[1]!.x - 40) < 3);
     ok("scale kept, the page being the same size", p.sheets[0]!.scale?.source, "measured");
     await shot("revision");
-    for (const t of ["Runs", "Points", "Estimate", "Bid"]) {
-      await click(t, "nav button");
-      await shot(`tab-${t}`);
-    }
+    // The estimate as a spreadsheet: a line's cells pasted, one undone, and a line added.
+    await bench("Estimate");
+    await cell("Variable air volume box", "supply");
+    await pg.evaluate(() => {
+      const d = new DataTransfer();
+      d.setData("text/plain", "100\t0.5");
+      document.activeElement!.dispatchEvent(new ClipboardEvent("paste", { clipboardData: d, bubbles: true, cancelable: true }));
+    });
+    p = await state();
+    ok("pasted across", [p.types[0]!.supply, p.types[0]!.hours], [100, 0.5]);
+    await prop("Labour", "40");
+    await prop("Overheads", "10");
+    await prop("Profit", "10");
+    s = await summary();
+    ok("priced", s.estimate.lines[0].cost, 120);
+    await keys("Control", "z");
+    ok("undone", (await state()).rates.markupPct, 0);
+    await cell("Add a line", "what");
+    await pg.keyboard.type("Commissioning");
+    await pg.keyboard.press("Enter");
+    ok("a line added", (await state()).extras.map((x) => x.description), ["Commissioning"]);
+    await shot("estimate");
+    await bench("Points");
+    await cell("Name another point", "name");
+    await pg.keyboard.type("Air flow");
+    await pg.keyboard.press("Enter");
+    ok("a point named", (await state()).types[0]!.points.map((x) => x.name), ["Air flow"]);
+    await shot("points");
+    await click("Check");
+    await Bun.sleep(100);
+    ok("Check lists by kind", await pg.evaluate(() => [...document.querySelectorAll(".ck h4")].map((x) => (x as HTMLElement).innerText).includes("Estimate")));
+    await shot("check");
+    await click("Check");
+    // Your company, once for every project.
+    await pg.click("[aria-label=Settings]");
+    await pg.waitForSelector(".set .pgrid");
+    await pg.evaluate(() => { const x = [...document.querySelectorAll<HTMLElement>(".set .pgrid .row")].filter((r) => r.querySelector("label")!.textContent === "Name")[1]!.querySelector("input")!; x.value = "Example Controls"; x.dispatchEvent(new Event("change", { bubbles: true })); });
+    await bench("Bid");
     // The paper: a logo in any format the browser reads, and a price typed over an unfinished estimate.
     const made = () => pg.waitForFunction(() => [...document.querySelectorAll("button")].some((b) => b.innerText === "Download PDF" && !b.disabled), { timeout: 30000 });
-    await (await pg.$("input[type=file][accept='image/*']"))!.uploadFile(await write("logo.svg", new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="300" height="90"><rect width="90" height="90" fill="#17456b"/><circle cx="180" cy="45" r="40" fill="#e8590c"/></svg>')));
+    await (await pg.$("input[accept='image/*']"))!.uploadFile(await write("logo.svg", new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="300" height="90"><rect width="90" height="90" fill="#17456b"/><circle cx="180" cy="45" r="40" fill="#e8590c"/></svg>')));
     await Bun.sleep(500);
-    ok("logo kept as a PNG", (await state()).company.logo?.startsWith("data:image/png;base64,"));
+    const paper = await (await fetch(`${root}/api/paper`)).json() as any;
+    ok("company kept for every project, its logo as a PNG", [paper.company.name, paper.company.logo?.startsWith("data:image/png;base64,")], ["Example Controls", true]);
+    await shot("settings");
+    await pg.click(".benches ~ [aria-label=Settings]");
+    await Bun.sleep(300);
     ok("told there's no price", await pg.evaluate(() => document.body.innerText.includes("No price yet")));
-    await pg.evaluate(() => { const x = [...document.querySelectorAll("label")].find((l) => l.innerText.startsWith("Price to quote"))!.querySelector("input")!; x.focus(); });
-    await pg.keyboard.type("4950");
-    await pg.keyboard.press("Tab");
+    await prop("Price to quote", "4950");
+    await prop("Scope", "Controls to level 1");
     ok("price typed", (await state()).bid.price, 4950);
     await click("Make the quotation");
     await made();
@@ -238,10 +343,10 @@ try {
     await click("Make the bid pack");
     await made();
     ok("quotation and bid pack made", true);
+    ok("the scope is there for both", await pg.evaluate(() => [...document.querySelectorAll("textarea")].some((x) => x.value === "Controls to level 1")));
     // The clash: both change it before either saves.
-    await click("Drawings");
     const now = await (await fetch(url)).json() as Project;
-    await pg.evaluate(() => { const x = [...document.querySelectorAll("label")].find((l) => l.innerText.startsWith("Site"))!.querySelector("input")!; x.value = "Mine"; x.dispatchEvent(new Event("change", { bubbles: true })); });
+    await prop("Site", "Mine");
     await fetch(url, { method: "PUT", body: JSON.stringify({ ...now, site: "Theirs" }) });
     await Bun.sleep(1200);
     await shot("clash");
@@ -252,11 +357,19 @@ try {
   console.log("\nAwkward drawings");
   await start("Several pages", await write("pages.pdf", await sheet({ pages: 3 })));
   ok("a sheet to each page", (await state()).sheets.map((s) => s.page), [1, 2, 3]);
+  await pg.goto(`${root}/#/`);
+  await pg.waitForSelector(".tri[aria-expanded]");
+  await pg.click("[aria-label^='Several pages']");
+  ok("sheets listed under their project", await pg.$$eval("tr.sheet", (x) => x.length), 3);
+  await shot("projects");
+  await pg.evaluate(() => ([...document.querySelectorAll("tr.sheet a")][1] as HTMLElement).click());
+  await pg.waitForSelector("footer");
+  ok("and opened from there", await pg.$eval("footer", (x) => (x as HTMLElement).innerText.includes("Sheet 2 / 3")));
   await start("Scan", await write("scan.pdf", await sheet({ text: false })));
   ok("told it has no text", await pg.evaluate(() => document.body.innerText.includes("no text to read")));
   await click("+ Device");
   await example(VAVS[0]!.x, VAVS[0]!.y);
-  ok("found by symbol alone", await pg.$eval(".review b", (x) => (x as HTMLElement).innerText), "5 to review");
+  ok("found by symbol alone", await review(), "5 to review");
   await state();
   for (const f of (process.env.EXTRA ?? "").split(",").filter(Boolean)) {
     console.log(`\n${f}`);
@@ -271,7 +384,7 @@ try {
     console.log(await pg.evaluate(() => document.body.innerText.slice(0, 600)));
     const p = await state();
     if (p.sheets.length) {
-      await click("Bid", "nav button");
+      await bench("Bid");
       await click("Detailed pack");
       await click("Make the bid pack");
       await Bun.sleep(3000);

@@ -1,16 +1,4 @@
-/* The names and values are Ferrule's palette, so the two read as a pair. */
-:root {
-  color-scheme: light;
-  --desk: #d8dcdf; --panel: #fff; --raised: #f2f3f5; --hover: rgba(0, 0, 0, 0.06); --line: #dde1e5; --line-strong: #b9c0c6;
-  --text: #1c1f24; --text-2: #4f5562; --text-3: #6a707c; --accent: #1e6ee6; --picked: #e8f0fd; --fill: #1e6ee6; --on-fill: #fff; --button: #fff; --field: #fff;
-  --error: #b00020; --error-bg: #fdecec; --warn: #8a4f00; --warn-bg: #fff4e0; --good: #1d7a35; --good-bg: #e4f3e6; --shadow: rgba(0, 0, 0, 0.16);
-}
-html[data-theme="dark"] {
-  color-scheme: dark;
-  --desk: #1e1e1e; --panel: #252526; --raised: #303031; --hover: rgba(255, 255, 255, 0.06); --line: #3c3c3c; --line-strong: #6b6b6b;
-  --text: #ccc; --text-2: #bbb; --text-3: #a6a6a6; --accent: #3794ff; --picked: #04395e; --fill: #0e639c; --on-fill: #fff; --button: #3a3d41; --field: #3c3c3c;
-  --error: #f48771; --error-bg: #5a1d1d; --warn: #cca700; --warn-bg: #352a05; --good: #73c991; --good-bg: #1f3a29; --shadow: rgba(0, 0, 0, 0.6);
-}
+@import "./palette.css";
 * { box-sizing: border-box; }
 html, body, #app { margin: 0; height: 100%; }
 body { font: 14px/1.4 system-ui, "Segoe UI", Arial, sans-serif; color: var(--text); background: var(--panel); }
@@ -21,7 +9,7 @@ button.primary { background: var(--fill); border-color: var(--fill); color: var(
 button.danger { color: var(--error); }
 button.quiet { border-color: transparent; background: none; }
 button.quiet:hover:not(:disabled) { background: var(--hover); }
-button.on { background: var(--picked); border-color: var(--accent); }
+button.active, button.on { background: var(--picked); border-color: var(--accent); }
 button.small { padding: 1px 7px; font-size: 12px; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 input, select, textarea { font: inherit; font-size: 13px; padding: 4px 6px; border: 1px solid var(--line-strong); border-radius: 4px; background: var(--field); color: var(--text); min-width: 0; }
@@ -55,3 +43,17 @@ table.grid td input { width: 100%; }
 .block { margin: 0 0 24px; }
 .block > .row:first-child { margin-bottom: 8px; }
 .scroll { overflow: auto; }
+
+/* Pieces of Ferrule's pattern: a filter chip, a window's list down its left, and its red close. */
+.chip { padding: 2px 10px; border-radius: 14px; font-size: 12px; background: var(--panel); }
+.chip.on { background: var(--picked); border-color: var(--accent); color: var(--accent); }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+button.icon { display: flex; align-items: center; justify-content: center; padding: 4px; border: 1px solid transparent; background: none; color: var(--text); }
+button.icon:hover:not(:disabled) { background: var(--hover); }
+button.icon.active { background: var(--picked); border-color: var(--accent); color: var(--accent); }
+button.icon:disabled { opacity: 0.35; }
+button.icon.close { background: var(--error); color: var(--on-accent); border-radius: 50%; padding: 3px; margin: 0 3px; }
+.srow { display: flex; align-items: center; gap: 6px; width: 100%; padding: 4px 8px; border: 0; border-radius: 0; background: none; text-align: left; font-size: 13px; }
+.srow:hover:not(:disabled) { background: var(--hover); }
+.srow.on { background: var(--picked); box-shadow: inset 3px 0 0 var(--accent); }
+.srow .n { color: var(--text-3); font-size: 12px; font-variant-numeric: tabular-nums; }

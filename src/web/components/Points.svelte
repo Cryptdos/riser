@@ -1,57 +1,93 @@
 <script lang="ts">
+  /** Points: what each type has, to be set, and the whole job's schedule that comes of it. */
   import type { Editor } from "../editor.svelte";
-  import { at, downloadFrom } from "../api";
-  import { trying } from "../ui.svelte";
-  import { pointRows, pointTotals } from "../../core/points";
-  import PointsEditor from "./PointsEditor.svelte";
+  import { type Io, type Point, newId } from "../../core/model";
+  import { SIGNALS, pointRows, pointTotals } from "../../core/points";
+  import { say } from "../ui.svelte";
+  import DataGrid, { type GGroup, type GSet } from "./DataGrid.svelte";
 
   let { e }: { e: Editor } = $props();
   const p = $derived(e.project);
+  let view = $state<"types" | "schedule">("types");
+  const IOS: Io[] = ["AI", "DI", "DO", "AO"];
+  const types = $derived(p.types.filter((t) => t.kind === "device"));
   const rows = $derived(pointRows(p));
   const totals = $derived(pointTotals(rows));
-  const types = $derived(p.types.filter((t) => t.kind === "device"));
   const count = (id: string) => p.items.filter((i) => i.typeId === id && i.status === "adopted").length;
-  const get = (what: string) => trying(async () => { await e.flush(); await downloadFrom(at(e.id, `/csv/${what}`)); });
+  const typeGroups = $derived.by((): GGroup[] => types.map((t) => ({
+    key: t.id,
+    head: { label: t.name || t.code, swatch: t.colour, sub: `${t.points.length} ${t.points.length === 1 ? "point" : "points"} on each of ${count(t.id)}`, right: `${t.points.length * count(t.id)}` },
+    empty: { hint: "Name another point…", cols: ["name", "io", "signal"] },
+    rows: t.points.map((q) => ({ id: q.id, del: true, cells: { name: { text: q.name, edit: true, strong: true }, io: { text: q.io, edit: true }, signal: { text: q.net ? "Network" : q.signal, edit: true }, protocol: { text: q.net ? t.protocol : "", edit: !!q.net, warn: !!q.net && !t.protocol, title: "The type's own: the same for all its points on the network" }, system: { text: t.system, edit: true, title: "The type's own" }, total: { text: String(count(t.id)), by: count(t.id) } } })),
+  })));
+  const scheduleGroups = $derived.by((): GGroup[] => totals.map((t) => ({
+    key: t.panel || "none",
+    head: { label: t.panel || "No outstation yet", sub: `${t.wired + t.net} points: ${t.AI} AI, ${t.DI} DI, ${t.DO} DO, ${t.AO} AO, ${t.net} on the network`, warn: !t.panel },
+    rows: rows.flatMap((r, i) => (r.panel === t.panel ? [{ id: `${r.itemId}:${i}`, cells: { tag: { text: r.tag, strong: true }, device: { text: r.description }, system: { text: r.system }, point: { text: r.point }, io: { text: r.io }, signal: { text: r.net ? "Network" : r.signal }, protocol: { text: r.protocol }, sheet: { text: r.sheet } } }] : [])),
+  })));
+  /** A point set right: a signal its type of IO takes, or the network. */
+  function put(q: Point, col: string, v: string): boolean {
+    if (col === "name") q.name = v || q.name;
+    else if (col === "io") {
+      const io = v.toUpperCase() as Io;
+      if (!IOS.includes(io)) return false;
+      q.io = io;
+      if (!q.net && !SIGNALS[io].includes(q.signal)) q.signal = SIGNALS[io][0]!;
+    } else if (col === "signal") {
+      if (/^net/i.test(v)) {
+        q.net = true;
+        q.signal = "";
+      } else {
+        const s = SIGNALS[q.io].find((x) => x.toLowerCase().replace(/[^a-z0-9]/g, "") === v.toLowerCase().replace(/[^a-z0-9]/g, ""));
+        if (!s) return false;
+        delete q.net;
+        q.signal = s;
+      }
+    }
+    return true;
+  }
+  function set(list: GSet[]) {
+    let bad = 0;
+    e.edit((p) => {
+      for (const { row, col, value } of list) {
+        const t = p.types.find((t) => t.points.some((q) => q.id === row.id))!;
+        if (col === "protocol" || col === "system") t[col] = value;
+        else if (!put(t.points.find((q) => q.id === row.id)!, col, value)) bad++;
+      }
+    });
+    if (bad) say("Its type is AI, DI, DO or AO, and its signal one of the list", "error");
+  }
 </script>
 
-<div class="split">
-  <div class="page left">
-    <h3>Points on each type</h3>
-    <p class="muted">Every adopted device takes its type's points.</p>
-    {#each types as t (t.id)}
-      <section>
-        <div class="row"><span class="dot" style:background={t.colour}></span><b class="grow cut">{t.name || t.code}</b><span class="pill">{count(t.id)}</span></div>
-        <label class="field">System<input value={t.system} placeholder="Ventilation" onchange={(ev) => e.editType(t.id, (x) => (x.system = ev.currentTarget.value.trim()))} /></label>
-        <PointsEditor {e} {t} />
-      </section>
-    {:else}<p class="muted">Take something off first.</p>{/each}
-  </div>
-  <div class="page">
-    <div class="block">
-      <div class="row"><h2 class="grow">Points list</h2><button disabled={!rows.length} onclick={() => get("points")}>Export CSV</button><button disabled={!rows.length} title="In Ferrule's own points layout, for Design > Import" onclick={() => get("ferrule")}>Export for Ferrule</button></div>
-      <table class="grid">
-        <thead><tr><th>Outstation</th>{#each ["AI", "DI", "DO", "AO", "Wired", "Network"] as h (h)}<th class="n">{h}</th>{/each}</tr></thead>
-        <tbody>
-          {#each totals as t (t.panel)}<tr><td>{t.panel || "None yet"}</td>{#each [t.AI, t.DI, t.DO, t.AO, t.wired, t.net] as n, i (i)}<td class="n">{n}</td>{/each}</tr>
-          {:else}<tr><td colspan="7" class="muted">No points yet.</td></tr>{/each}
-        </tbody>
-      </table>
-    </div>
-    {#if rows.length}
-      <table class="grid">
-        <thead><tr><th>Outstation</th><th>Tag</th><th>Device</th><th>Point</th><th>Type</th><th>Signal</th></tr></thead>
-        <tbody>
-          {#each rows as r, i (i)}
-            <tr><td>{r.panel}</td><td><button class="quiet small" onclick={() => e.show([r.itemId])}>{r.tag}</button></td><td>{r.description}</td><td>{r.point}</td><td>{r.io}</td><td>{r.net ? r.protocol || "Network" : r.signal}</td></tr>
-          {/each}
-        </tbody>
-      </table>
-    {/if}
-  </div>
-</div>
+{#snippet tools()}
+  <button class="chip" class:on={view === "types"} onclick={() => (view = "types")}>On each type</button>
+  <button class="chip" class:on={view === "schedule"} onclick={() => (view = "schedule")}>Whole schedule</button>
+{/snippet}
 
-<style>
-  .split { display: grid; grid-template-columns: 380px 1fr; height: 100%; }
-  .left { border-right: 1px solid var(--line); }
-  section { border: 1px solid var(--line); border-radius: 6px; padding: 10px; margin-bottom: 10px; display: grid; gap: 6px; }
-</style>
+{#if view === "types"}
+  <DataGrid
+    label="Points on each type" store="points" groups={typeGroups} {tools} oncells={set}
+    cols={[{ key: "name", label: "Point", w: 240 }, { key: "io", label: "Type", w: 60 }, { key: "signal", label: "Signal", w: 120 }, { key: "protocol", label: "Protocol", w: 130 }, { key: "system", label: "System", w: 130 }, { key: "total", label: "In the job", w: 80, num: true }]}
+    choices={(r, c) => (c === "io" ? IOS : c === "signal" ? ["Network", ...(SIGNALS[(r?.cells.io?.text as Io) ?? "AI"] ?? SIGNALS.AI)] : c === "protocol" ? ["BACnet MS/TP", "BACnet/IP", "Modbus RTU", "Modbus TCP", "KNX", "M-Bus", "DALI", "LonWorks"] : undefined)}
+    onempty={(g, v) => {
+      const q: Point = { id: newId(), name: v.name ?? "New point", io: "AI", signal: SIGNALS.AI[0]! };
+      if (v.io) put(q, "io", v.io);
+      if (v.signal) put(q, "signal", v.signal);
+      e.editType(g.key, (t) => t.points.push(q));
+      return q.id;
+    }}
+    ondelete={(rows) => e.edit((p) => { const gone = new Set(rows.map((r) => r.id)); for (const t of p.types) t.points = t.points.filter((q) => !gone.has(q.id)); })}
+    onpick={(rows, g) => { e.gridPicked = rows.length; if (g) e.pick({ type: g.key }); }}
+    onhead={(g) => e.pick({ type: g.key })}
+    count="{rows.length} {rows.length === 1 ? 'point' : 'points'} in the job"
+  />
+{:else}
+  <DataGrid
+    label="Points schedule" store="schedule" folded groups={scheduleGroups} {tools}
+    cols={[{ key: "tag", label: "Tag", w: 140 }, { key: "device", label: "Device", w: 170 }, { key: "system", label: "System", w: 110 }, { key: "point", label: "Point", w: 180 }, { key: "io", label: "Type", w: 54 }, { key: "signal", label: "Signal", w: 90 }, { key: "protocol", label: "Protocol", w: 110 }, { key: "sheet", label: "Sheet", w: 140 }]}
+    go="Show it on the drawing"
+    ongo={(r) => e.show([r.id.split(":")[0]!])}
+    onpick={(rows) => { e.gridPicked = rows.length; const i = p.items.find((i) => i.id === rows[0]?.id.split(":")[0]); if (i) e.pick({ items: [i.id] }); }}
+    count="{rows.filter((r) => !r.net).length} wired, {rows.filter((r) => r.net).length} on the network"
+  />
+{/if}

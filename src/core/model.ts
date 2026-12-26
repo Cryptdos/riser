@@ -52,6 +52,21 @@ export interface Sheet {
   history: { fileId: string; page: number; rev: string; replaced: string }[];
 }
 
+/** What one of something costs, as an estimator builds a rate up. Unset is not priced yet; 0 is free issue. */
+export interface Price {
+  /** Materials: pounds each, or a metre. */
+  supply?: number;
+  /** Hours to install one. For cable and containment, 100 m. */
+  hours?: number;
+  /** Hired plant, and work let to others: pounds each. */
+  plant?: number;
+  sub?: number;
+  /** Wastage on what's sold by the metre, where it isn't the project's own. */
+  waste?: number;
+  /** Mark-up, where it isn't the project's own. */
+  markup?: number;
+}
+
 export type Io = "AI" | "DI" | "DO" | "AO";
 export interface Point {
   id: string;
@@ -73,9 +88,11 @@ export interface CableRule {
   allowance: number;
   /** Cables side by side. */
   qty: number;
+  /** Off the containment, straight across: a short tail to something close by. */
+  direct?: boolean;
 }
 
-export interface DeviceType {
+export interface DeviceType extends Price {
   id: string;
   name: string;
   code: string;
@@ -94,23 +111,34 @@ export interface DeviceType {
   points: Point[];
   protocol: string;
   cables: CableRule[];
-  /** Unset is not priced yet; 0 is free issue. */
-  supply?: number;
-  /** Hours to install one. */
-  hours?: number;
   note: string;
 }
 
-export interface Cable {
+export interface Cable extends Price {
   id: string;
   name: string;
   colour: string;
-  /** Pounds a metre. */
-  supply?: number;
-  /** Hours to install 100 m. */
-  hours?: number;
   /** The most devices on one bus; 0 is no limit. */
   busMax: number;
+}
+
+/** A kind of containment: cable tray, basket, trunking, conduit. */
+export interface Containment extends Price {
+  id: string;
+  name: string;
+  colour: string;
+  /** Put up by someone else: cables follow it, and it isn't in the price. */
+  byOthers?: boolean;
+}
+/** A length of containment drawn on a sheet. Where two meet or cross, cables can pass from one to the other. */
+export interface Route {
+  id: string;
+  sheetId: string;
+  kindId: string;
+  name: string;
+  pts: Pt[];
+  /** Metres added: rises and drops the plan doesn't show. */
+  allowance: number;
 }
 
 export type Flag = "no-tag" | "no-symbol" | "gone" | "check-position";
@@ -139,6 +167,8 @@ export interface Item {
   panelId?: string;
   /** What a cable of it comes from, by rule, where it isn't the nearest. */
   from?: Record<string, string>;
+  /** Metres added to a cable of it, by rule, where they aren't its type's. */
+  allow?: Record<string, number>;
   /** A riser's metres from here to its outstation. */
   extraM?: number;
 }
@@ -165,18 +195,23 @@ export interface Rates {
   labour?: number;
   wastePct: number;
   overheadPct: number;
+  /** Profit, on cost and overheads. */
   markupPct: number;
+  contingencyPct: number;
+  /** Off the total, shown as a line of its own. */
+  discountPct: number;
+  vatPct: number;
   /** Engineering a point: software, graphics, commissioning. */
-  pointWired?: number;
-  pointNet?: number;
+  wired: Price;
+  net: Price;
 }
-export interface Extra {
+/** A line of the estimate typed in, in any of its sections. */
+export interface Extra extends Price {
   id: string;
+  section: string;
   description: string;
   qty: number;
   unit: string;
-  /** Pounds each. */
-  rate?: number;
 }
 
 export type Pricing = "none" | "blank" | "total" | "full";
@@ -204,6 +239,7 @@ export interface Bid {
   /** The quotation's payment and other terms. */
   terms?: string;
 }
+/** The company the bids are from: Riser's own setting, the same for every project. */
 export interface Company {
   name: string;
   address: string;
@@ -225,15 +261,20 @@ export interface Project {
   number: string;
   client: string;
   site: string;
-  company: Company;
+  /** Kept in each project before 1.1: now one of Riser's settings. */
+  company?: Company;
   files: PdfFile[];
   sheets: Sheet[];
   types: DeviceType[];
   cables: Cable[];
+  containment: Containment[];
+  routes: Route[];
   items: Item[];
   paths: Record<string, Path>;
   runs: FreeRun[];
   rates: Rates;
+  /** The estimate's sections for lines typed in. */
+  sections: string[];
   extras: Extra[];
   bid: Bid;
 }
@@ -250,10 +291,18 @@ export function newType(p: Partial<DeviceType>, used: DeviceType[] = []): Device
   };
 }
 
+export const noCompany = (): Company => ({ name: "", address: "", contact: "", phone: "", email: "" });
+export const SECTIONS = ["Preliminaries", "Design and commissioning", "Other items"];
+const newContainment = (): Containment[] => [
+  { id: newId(), name: "Cable basket", colour: "#5f6b76" },
+  { id: newId(), name: "Trunking", colour: "#8d5524" },
+  { id: newId(), name: "Conduit", colour: "#a67c00" },
+  { id: newId(), name: "Containment by others", colour: "#7a8794", byOthers: true },
+];
+
 export function newProject(name: string): Project {
   return {
     app: "riser", format: FORMAT_VERSION, name, number: "", client: "", site: "",
-    company: { name: "", address: "", contact: "", phone: "", email: "" },
     files: [], sheets: [], types: [],
     cables: [
       { id: newId(), name: "Screened control cable, 2-core", colour: "#2f9e44", busMax: 0 },
@@ -261,8 +310,9 @@ export function newProject(name: string): Project {
       { id: newId(), name: "RS-485 bus cable", colour: "#7048e8", busMax: 32 },
       { id: newId(), name: "Cat 6A data cable", colour: "#e8590c", busMax: 0 },
     ],
-    items: [], paths: {}, runs: [],
-    rates: { wastePct: 10, overheadPct: 0, markupPct: 0 },
+    containment: newContainment(), routes: [], items: [], paths: {}, runs: [],
+    rates: { wastePct: 10, overheadPct: 0, markupPct: 0, contingencyPct: 0, discountPct: 0, vatPct: 20, wired: {}, net: {} },
+    sections: [...SECTIONS],
     extras: [],
     bid: {
       title: "Controls installation", reference: "", issue: "", to: "", returnBy: "", scope: "",
@@ -277,6 +327,26 @@ export class RiserError extends Error {
   }
 }
 
+/** What a project from an earlier Riser hasn't got. */
+function fill(p: Project): void {
+  const was = p.rates as Rates & { pointWired?: number; pointNet?: number };
+  p.containment ??= newContainment();
+  p.routes ??= [];
+  p.sections ??= [...SECTIONS];
+  p.rates = { ...was, contingencyPct: was.contingencyPct ?? 0, discountPct: was.discountPct ?? 0, vatPct: was.vatPct ?? 20, wired: was.wired ?? (was.pointWired === undefined ? {} : { supply: was.pointWired }), net: was.net ?? (was.pointNet === undefined ? {} : { supply: was.pointNet }) };
+  delete (p.rates as typeof was).pointWired;
+  delete (p.rates as typeof was).pointNet;
+  for (const x of p.extras as (Extra & { rate?: number })[]) {
+    x.section ??= "Other items";
+    if (x.rate !== undefined) x.supply ??= x.rate;
+    delete x.rate;
+  }
+  // Added since the earliest: something sent by another program may leave them out.
+  if (!Array.isArray(p.containment) || !Array.isArray(p.routes) || !Array.isArray(p.sections)) throw new RiserError("The project's containment or sections are incomplete");
+  const ids = new Set(p.sheets.map((s) => s.id));
+  for (const r of p.routes) if (!ids.has(r.sheetId) || !Array.isArray(r.pts) || r.pts.length < 2) throw new RiserError(`Containment ${r.name || r.id} is incomplete`);
+}
+
 /** A project as read from a file or sent by anything: refused where it isn't one, rather than half taken. */
 export function checkProject(x: unknown): Project {
   const p = x as Project;
@@ -284,7 +354,8 @@ export function checkProject(x: unknown): Project {
   if (p.format !== FORMAT_VERSION) throw new RiserError(`This project is format ${p.format}; this Riser reads format ${FORMAT_VERSION}`);
   if (typeof p.name !== "string" || !p.name.trim()) throw new RiserError("The project has no name");
   for (const k of ["files", "sheets", "types", "cables", "items", "runs", "extras"] as const) if (!Array.isArray(p[k])) throw new RiserError(`The project's ${k} are missing`);
-  for (const k of ["company", "paths", "rates", "bid"] as const) if (!p[k] || typeof p[k] !== "object") throw new RiserError(`The project's ${k} are missing`);
+  for (const k of ["paths", "rates", "bid"] as const) if (!p[k] || typeof p[k] !== "object") throw new RiserError(`The project's ${k} are missing`);
+  fill(p);
   const sheets = new Set(p.sheets.map((s) => s.id));
   const types = new Set(p.types.map((t) => t.id));
   for (const s of p.sheets) if (!Array.isArray(s.exclude) || !Array.isArray(s.history) || !(s.w > 0) || !(s.h > 0)) throw new RiserError(`Sheet ${s.number || s.id} is incomplete`);

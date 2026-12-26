@@ -1,9 +1,9 @@
 /** The bid pack: one PDF, ready to send, with the marked-up drawings kept as the vectors they came as. */
 import { type PDFFont, type PDFImage, type PDFPage, type RGB, LineCapStyle, PDFDocument, StandardFonts, concatTransformationMatrix, popGraphicsState, pushGraphicsState, rgb } from "pdf-lib";
-import { type DeviceType, type Item, type Project, type Rect, type Sheet, adopted, byTag, ratioOf, sheetName } from "./model";
-import { cableTotals, computeRuns } from "./runs";
+import { type Company, type DeviceType, type Item, type Project, type Rect, type Sheet, adopted, byTag, ratioOf, sheetName } from "./model";
+import { cableTotals, computeRuns, containmentTotals, routeLengths } from "./runs";
 import { pointRows, pointTotals } from "./points";
-import { type Section, estimate, quoted } from "./estimate";
+import { estimate, quoted } from "./estimate";
 
 export interface Sources {
   pdf(fileId: string): Promise<Uint8Array>;
@@ -188,8 +188,7 @@ const dark = (c: string | undefined): RGB => {
   return rgb(v[0] * by, v[1] * by, v[2] * by);
 };
 /** The company's heading: its logo or name to the left, where to reach it to the right. Returns where the page goes on. */
-function letterhead(k: Pack, p: Project, logo: PDFImage | undefined): number {
-  const c = p.company;
+function letterhead(k: Pack, c: Company, logo: PDFImage | undefined): number {
   const top = A4[1] - 44;
   k.page.drawRectangle({ x: 0, y: A4[1] - 7, width: A4[0], height: 7, color: k.main });
   let left = top - 14;
@@ -209,8 +208,8 @@ function letterhead(k: Pack, p: Project, logo: PDFImage | undefined): number {
   return end;
 }
 /** What the company has to say at the foot of its paper, centred. */
-function foot(k: Pack, p: Project) {
-  k.wrap(p.company.foot ?? "", R - L, 7).filter(Boolean).slice(0, 2).forEach((l, i) => {
+function foot(k: Pack, c: Company) {
+  k.wrap(c.foot ?? "", R - L, 7).filter(Boolean).slice(0, 2).forEach((l, i) => {
     k.text(l, (A4[0] - k.font.widthOfTextAtSize(plain(l), 7)) / 2, 18 - i * 9, 7, { color: QUIET });
   });
 }
@@ -219,8 +218,11 @@ function foot(k: Pack, p: Project) {
 export function basis(p: Project): string[] {
   const { runs } = computeRuns(p);
   const items = adopted(p);
+  const others = containmentTotals(p).filter((c) => c.byOthers);
   const out: string[] = ["Devices are counted from the drawings in the register and numbered on the marked-up drawings."];
-  if (runs.length) out.push(`Cable lengths are measured on the drawings, square to the building unless a route has been drawn, with an allowance for drops and tails on each run${p.rates.wastePct ? ` and ${p.rates.wastePct}% wastage on the total` : ""}. They are for pricing, not for cutting.`);
+  const tray = runs.some((r) => r.on);
+  if (runs.length) out.push(`Cable lengths are measured on the drawings, ${tray ? "along the containment routes marked on them and" : ""} square to the building ${tray ? "to and from them" : "unless a route has been drawn"}, with an allowance for drops and tails on each run${p.rates.wastePct ? ` and ${p.rates.wastePct}% wastage on the total` : ""}. They are for pricing, not for cutting.`);
+  if (others.length) out.push(`${Math.round(others.reduce((s, c) => s + c.netM, 0)).toLocaleString("en-GB")} m of containment is by others and isn't in our quantities.`);
   for (const s of p.sheets) {
     const n = runs.filter((r) => r.sheetId === s.id).length;
     if (!n) continue;
@@ -234,7 +236,7 @@ export function basis(p: Project): string[] {
   return out;
 }
 
-export async function bidPack(p: Project, src: Sources, today = new Date()): Promise<Uint8Array> {
+export async function bidPack(p: Project, co: Company, src: Sources, today = new Date()): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
   const font = await doc.embedFont(StandardFonts.Helvetica);
   const bold = await doc.embedFont(StandardFonts.HelveticaBold);
@@ -242,15 +244,17 @@ export async function bidPack(p: Project, src: Sources, today = new Date()): Pro
   const b = p.bid;
   const running = [p.name, b.title, b.reference].filter(Boolean).join("  |  ");
   doc.setTitle(`${p.name}: ${b.title}`);
-  doc.setAuthor(p.company.name || "Riser");
+  doc.setAuthor(co.name || "Riser");
   doc.setCreator("Riser");
   doc.setProducer("Riser");
-  const k = new Pack(doc, font, bold, running, dark(p.company.colour));
+  const k = new Pack(doc, font, bold, running, dark(co.colour));
   const items = adopted(p);
   const { runs } = computeRuns(p);
   const refs = references(p);
   const sheetOf = new Map(p.sheets.map((s) => [s.id, s]));
   const cables = cableTotals(p, runs);
+  const trays = containmentTotals(p);
+  const lengths = new Map(routeLengths(p, runs).map((x) => [x.routeId, x]));
   const rows = pointRows(p);
   const est = estimate(p);
   const kinds = p.types.map((t) => ({ t, list: items.filter((i) => i.typeId === t.id).sort(byTag) })).filter((x) => x.list.length && x.t.kind !== "riser");
@@ -258,8 +262,8 @@ export async function bidPack(p: Project, src: Sources, today = new Date()): Pro
   // The cover.
   k.newPage();
   const cover = k.page;
-  const logo = await logoOf(doc, p.company.logo);
-  let y = letterhead(k, p, logo);
+  const logo = await logoOf(doc, co.logo);
+  let y = letterhead(k, co, logo);
   y = Math.min(y - 60, A4[1] - 210);
   k.text(b.pricing === "blank" ? "REQUEST FOR PRICE" : b.pricing === "none" ? "SCHEDULE OF QUANTITIES" : "QUOTATION", L, y, 9, { font: bold, color: k.main });
   y -= 32;
@@ -287,6 +291,7 @@ export async function bidPack(p: Project, src: Sources, today = new Date()): Pro
   k.heading("Included");
   k.bullets([
     ...kinds.map(({ t, list }) => `${list.length} × ${t.name || t.code}`),
+    ...trays.filter((c) => !c.byOthers).map((c) => `${c.orderM.toLocaleString("en-GB")} m of ${c.name}`),
     ...(cables.length ? [`${cables.reduce((s, c) => s + c.orderM, 0).toLocaleString("en-GB")} m of cable in ${runs.length} runs`] : []),
     ...(rows.length ? [`${rows.length} points: ${rows.filter((r) => !r.net).length} wired and ${rows.filter((r) => r.net).length} over the network`] : []),
   ]);
@@ -308,18 +313,17 @@ export async function bidPack(p: Project, src: Sources, today = new Date()): Pro
 
   const price = b.pricing === "full" || b.pricing === "blank";
   k.section(price ? "Quantities and prices" : "Quantities");
-  for (const sec of ["Devices", "Cables", "Points", "Other items"] as Section[]) {
-    const ls = est.lines.filter((l) => l.section === sec);
-    if (!ls.length) continue;
-    k.heading(sec, 104);
-    const cols: Col[] = [{ head: "Description", w: price ? 56 : 76 }, { head: "Qty", w: 9, right: true }, { head: "Unit", w: 7 }];
+  for (const { name: sec, no, lines: ls } of est.sections) {
+    k.heading(`${no}  ${sec}`, 104);
+    const cols: Col[] = [{ head: "Ref", w: 7 }, { head: "Description", w: price ? 49 : 69 }, { head: "Qty", w: 9, right: true }, { head: "Unit", w: 7 }];
     if (price) cols.push({ head: "Rate (£)", w: 13, right: true }, { head: "Amount (£)", w: 15, right: true });
     const num = (x: number | undefined) => (x === undefined ? "Not priced" : money(x).slice(1));
-    const out: { cells: string[]; tall?: boolean; bold?: boolean }[] = ls.map((l) => ({ tall: b.pricing === "blank", cells: [l.detail ? `${l.description} (${l.detail})` : l.description, l.qty.toLocaleString("en-GB"), l.unit, ...(b.pricing === "full" ? [num(l.sell), num(l.sellTotal)] : price ? ["", ""] : [])] }));
-    if (b.pricing === "full") k.table(cols, [...out, { cells: [`${sec} total`, "", "", "", money(ls.reduce((s, l) => s + (l.sellTotal ?? 0), 0)).slice(1)], bold: true }]);
+    const out: { cells: string[]; tall?: boolean; bold?: boolean }[] = ls.map((l) => ({ tall: b.pricing === "blank", cells: [l.ref, l.detail ? `${l.description} (${l.detail})` : l.description, l.qty.toLocaleString("en-GB"), l.unit, ...(b.pricing === "full" ? [num(l.sell), num(l.sellTotal)] : price ? ["", ""] : [])] }));
+    if (b.pricing === "full") k.table(cols, [...out, { cells: ["", `${sec} total`, "", "", "", money(ls.reduce((s, l) => s + (l.sellTotal ?? 0), 0)).slice(1)], bold: true }]);
     else k.table(cols, out);
   }
   if (b.pricing === "full" || b.pricing === "total") {
+    if (est.discount) k.table([{ head: "Summary", w: 78 }, { head: "Amount (£)", w: 22, right: true }], [{ cells: ["All sections", money(est.gross).slice(1)] }, { cells: [`Discount, ${p.rates.discountPct}%`, `-${money(est.discount).slice(1)}`] }]);
     k.room(60);
     k.page.drawRectangle({ x: L, y: k.y - 34, width: R - L, height: 34, color: k.main });
     k.text("Total, excluding VAT", L + 10, k.y - 21, 11, { font: bold, color: WHITE });
@@ -356,8 +360,8 @@ export async function bidPack(p: Project, src: Sources, today = new Date()): Pro
   if (b.runs && runs.length) {
     k.section("Cable schedule");
     k.table(
-      [{ head: "Cable", w: 46 }, { head: "Runs", w: 12, right: true }, { head: "Measured (m)", w: 20, right: true }, { head: `With ${p.rates.wastePct || 0}% wastage (m)`, w: 22, right: true }],
-      cables.map((c) => ({ cells: [c.name + (c.unscaled ? ` (${c.unscaled} runs not measured)` : ""), String(c.runs), m1(c.netM), c.orderM.toLocaleString("en-GB")] })),
+      [{ head: "Cable", w: 46 }, { head: "Runs", w: 12, right: true }, { head: "Measured (m)", w: 20, right: true }, { head: "Wastage", w: 10, right: true }, { head: "To order (m)", w: 16, right: true }],
+      cables.map((c) => ({ cells: [c.name + (c.unscaled ? ` (${c.unscaled} runs not measured)` : ""), String(c.runs), m1(c.netM), `${c.wastePct}%`, c.orderM.toLocaleString("en-GB")] })),
     );
     for (const c of cables) {
       k.heading(c.name, 104);
@@ -369,6 +373,18 @@ export async function bidPack(p: Project, src: Sources, today = new Date()): Pro
         mine.map((r) => ({ cells: [r.from, r.to, ...(bus ? [r.bus ?? ""] : []), m1(r.routeM), m1(r.allowanceM), ...(many ? [String(r.qty)] : []), m1(r.totalM)] })),
       );
     }
+  }
+
+  if (b.runs && p.routes.length) {
+    k.section("Containment schedule");
+    k.table(
+      [{ head: "Containment", w: 46 }, { head: "Lengths", w: 12, right: true }, { head: "Measured (m)", w: 18, right: true }, { head: "To order (m)", w: 24, right: true }],
+      trays.map((c) => ({ cells: [c.name, String(c.lengths), m1(c.netM), c.byOthers ? "By others" : c.orderM.toLocaleString("en-GB")] })),
+    );
+    k.table(
+      [{ head: "Length", w: 22 }, { head: "Containment", w: 22 }, { head: "Drawing", w: 32 }, { head: "Length (m)", w: 12, right: true }, { head: "Most cables", w: 12, right: true }],
+      p.routes.map((r) => ({ cells: [r.name, p.containment.find((c) => c.id === r.kindId)?.name ?? "", sheetName(sheetOf.get(r.sheetId)!), m1(lengths.get(r.id)?.m), String(lengths.get(r.id)?.cables ?? 0)] })),
+    );
   }
 
   if (b.points && rows.length) {
@@ -397,7 +413,7 @@ export async function bidPack(p: Project, src: Sources, today = new Date()): Pro
   // The drawings, each at its own size with a key added under it.
   const strips: { page: PDFPage; back: () => void; h: number; k: number; w: number }[] = [];
   if (b.drawings) {
-    const marked = p.sheets.filter((s) => items.some((i) => i.sheetId === s.id) || runs.some((r) => r.sheetId === s.id));
+    const marked = p.sheets.filter((s) => items.some((i) => i.sheetId === s.id) || runs.some((r) => r.sheetId === s.id) || p.routes.some((r) => r.sheetId === s.id));
     const open = new Map<string, PDFDocument>();
     for (const s of marked) {
       const file = p.files.find((f) => f.id === s.fileId);
@@ -406,8 +422,9 @@ export async function bidPack(p: Project, src: Sources, today = new Date()): Pro
       const z = Math.min(3, Math.max(0.55, Math.max(s.w, s.h) / 1650));
       const mine = kinds.map(({ t, list }) => ({ t, list: list.filter((i) => i.sheetId === s.id) })).filter((x) => x.list.length);
       const used = p.cables.filter((c) => runs.some((r) => r.sheetId === s.id && r.cableId === c.id));
+      const laid = p.containment.filter((c) => p.routes.some((r) => r.sheetId === s.id && r.kindId === c.id));
       const per = Math.max(1, Math.floor((s.w - 24 * z) / (190 * z)));
-      const strip = (Math.ceil((mine.length + used.length) / per) * 13 + 34) * z;
+      const strip = (Math.ceil((mine.length + used.length + laid.length) / per) * 13 + 34) * z;
       let copied: PDFPage | undefined;
       if (!file?.locked) {
         if (!open.has(s.fileId)) open.set(s.fileId, await PDFDocument.load(await src.pdf(s.fileId), { updateMetadata: false }));
@@ -430,10 +447,10 @@ export async function bidPack(p: Project, src: Sources, today = new Date()): Pro
       page.drawRectangle({ x: 0, y: 0, width: s.w, height: strip, color: WHITE });
       page.drawLine({ start: { x: 0, y: strip }, end: { x: s.w, y: strip }, thickness: 0.8 * z, color: k.main });
       k.text(`Marked-up takeoff: ${sheetName(s)}${s.rev ? ` rev ${s.rev}` : ""}`, 12 * z, strip - 15 * z, 9 * z, { font: bold, color: k.main });
-      [...mine.map(({ t, list }) => ({ c: t.colour, s: `${t.name || t.code} (${list.length})`, line: false })), ...used.map((c) => ({ c: c.colour, s: c.name, line: true }))].forEach((e, n) => {
+      [...mine.map(({ t, list }) => ({ c: t.colour, s: `${t.name || t.code} (${list.length})`, line: 0 })), ...used.map((c) => ({ c: c.colour, s: c.name, line: 1.6 })), ...laid.map((c) => ({ c: c.colour, s: c.name, line: 5 }))].forEach((e, n) => {
         const x = (12 + (n % per) * 190) * z;
         const yy = strip - (30 + Math.floor(n / per) * 13) * z;
-        if (e.line) page.drawLine({ start: { x, y: yy + 2.5 * z }, end: { x: x + 11 * z, y: yy + 2.5 * z }, thickness: 1.6 * z, color: hex(e.c) });
+        if (e.line) page.drawLine({ start: { x, y: yy + 2.5 * z }, end: { x: x + 11 * z, y: yy + 2.5 * z }, thickness: e.line * z, color: hex(e.c), opacity: e.line > 2 ? 0.45 : 1 });
         else page.drawRectangle({ x, y: yy - 1 * z, width: 11 * z, height: 7 * z, borderColor: hex(e.c), borderWidth: 1.2 * z, color: hex(e.c), opacity: 0.2 });
         let t = plain(e.s);
         while (font.widthOfTextAtSize(t, 7 * z) > 168 * z) t = t.slice(0, -2);
@@ -465,8 +482,8 @@ export async function bidPack(p: Project, src: Sources, today = new Date()): Pro
       k.text(t, L, A4[1] - 40, 8, { color: QUIET });
       page.drawLine({ start: { x: L, y: A4[1] - 48 }, end: { x: R, y: A4[1] - 48 }, thickness: 0.5, color: RULE });
     }
-    foot(k, p);
-    k.text([p.company.name, date].filter(Boolean).join("  |  "), L, 30, 8, { color: QUIET });
+    foot(k, co);
+    k.text([co.name, date].filter(Boolean).join("  |  "), L, 30, 8, { color: QUIET });
     k.text(`Page ${i + 1} of ${total}`, R, 30, 8, { right: true, color: QUIET });
   });
   for (const s of strips) {
@@ -481,22 +498,22 @@ export async function bidPack(p: Project, src: Sources, today = new Date()): Pro
  * The quotation a client is sent: a letter's worth on headed paper, with what's included and one price. No rates, no
  * schedules, nothing of how it was worked out.
  */
-export async function quotation(p: Project, today = new Date()): Promise<Uint8Array> {
+export async function quotation(p: Project, co: Company, today = new Date()): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
   const font = await doc.embedFont(StandardFonts.Helvetica);
   const bold = await doc.embedFont(StandardFonts.HelveticaBold);
   const b = p.bid;
   const date = today.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
-  const k = new Pack(doc, font, bold, "", dark(p.company.colour));
+  const k = new Pack(doc, font, bold, "", dark(co.colour));
   doc.setTitle(`Quotation: ${p.name}`);
-  doc.setAuthor(p.company.name || "Riser");
+  doc.setAuthor(co.name || "Riser");
   doc.setCreator("Riser");
   doc.setProducer("Riser");
   const items = adopted(p);
   k.newPage();
   const first = k.page;
-  const logo = await logoOf(doc, p.company.logo);
-  k.y = letterhead(k, p, logo) - 26;
+  const logo = await logoOf(doc, co.logo);
+  k.y = letterhead(k, co, logo) - 26;
 
   // Who it's to on the left, its particulars on the right.
   const to = [b.to, ...(b.to.trim() === p.client.trim() ? [] : [p.client]), p.site].flatMap((x) => x.split(/\r?\n/)).filter((x) => x.trim());
@@ -587,15 +604,15 @@ export async function quotation(p: Project, today = new Date()): Promise<Uint8Ar
       k.page.drawLine({ start: { x: x + 44, y: yy - 3 }, end: { x: x + half, y: yy - 3 }, thickness: 0.5, color: QUIET });
     });
   };
-  sign(L, `For ${p.company.name || "us"}`, ["Signed", `Name|${p.company.contact}`, `Date|${date}`]);
+  sign(L, `For ${co.name || "us"}`, ["Signed", `Name|${co.contact}`, `Date|${date}`]);
   sign(L + half + 30, "Accepted for the client", ["Signed", "Name", "Date"]);
 
   const pages = doc.getPages();
   pages.forEach((page, i) => {
     k.page = page;
-    foot(k, p);
+    foot(k, co);
     if (page !== first) {
-      k.text([p.company.name, `Quotation: ${p.name}`, b.reference].filter(Boolean).join("  |  ").slice(0, 100), L, A4[1] - 40, 8, { color: QUIET });
+      k.text([co.name, `Quotation: ${p.name}`, b.reference].filter(Boolean).join("  |  ").slice(0, 100), L, A4[1] - 40, 8, { color: QUIET });
       page.drawLine({ start: { x: L, y: A4[1] - 48 }, end: { x: R, y: A4[1] - 48 }, thickness: 0.8, color: k.main });
     }
     if (pages.length > 1) k.text(`Page ${i + 1} of ${pages.length}`, R, 32, 8, { right: true, color: QUIET });
@@ -632,9 +649,10 @@ function extend(page: PDFPage, s: Sheet, strip: number): { m: number[]; strip: n
 function drawMarks(k: Pack, p: Project, s: Sheet, z: number, strip: number, runs: ReturnType<typeof computeRuns>["runs"], kinds: { t: DeviceType; list: Item[] }[], items: Item[], refs: Map<string, number>) {
   const page = k.page;
   const Y = (y: number) => s.h + strip - y;
+  const line = (pts: { x: number; y: number }[]) => pts.map((q, i) => `${i ? "L" : "M"}${q.x.toFixed(2)},${q.y.toFixed(2)}`).join("");
+  for (const r of p.routes.filter((r) => r.sheetId === s.id)) page.drawSvgPath(line(r.pts), { x: 0, y: s.h + strip, borderColor: hex(p.containment.find((c) => c.id === r.kindId)?.colour ?? "#5f6b76"), borderWidth: 5 * z, borderOpacity: 0.4 });
   for (const r of runs.filter((r) => r.sheetId === s.id)) {
-    const d = r.pts.map((q, i) => `${i ? "L" : "M"}${q.x.toFixed(2)},${q.y.toFixed(2)}`).join("");
-    page.drawSvgPath(d, { x: 0, y: s.h + strip, borderColor: hex(p.cables.find((c) => c.id === r.cableId)?.colour ?? "#444444"), borderWidth: 1.1 * z, borderOpacity: 0.7, borderLineCap: LineCapStyle.Round });
+    page.drawSvgPath(line(r.pts), { x: 0, y: s.h + strip, borderColor: hex(p.cables.find((c) => c.id === r.cableId)?.colour ?? "#444444"), borderWidth: 1.1 * z, borderOpacity: 0.7, borderLineCap: LineCapStyle.Round });
   }
   const size = 4.6 * z;
   // A number goes at whichever corner covers least of the drawing's own tags and the other numbers.

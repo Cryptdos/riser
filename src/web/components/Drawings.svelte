@@ -1,81 +1,65 @@
 <script lang="ts">
+  /** The project's drawings: every sheet, from every PDF, and the revisions they replaced. */
   import type { Editor } from "../editor.svelte";
-  import { ratioOf } from "../../core/model";
+  import { ratioOf, sheetName } from "../../core/model";
+  import DataGrid, { type GGroup, type GSet } from "./DataGrid.svelte";
 
-  let { e }: { e: Editor } = $props();
-  let input: HTMLInputElement;
-  let revInput: HTMLInputElement;
-  let revOf = "";
-  let asking = $state("");
+  let { e, onadd, onrevise }: { e: Editor; onadd: () => void; onrevise: (sheetId: string) => void } = $props();
   const p = $derived(e.project);
+  const pdfs = $derived(new Set(p.sheets.map((s) => s.fileId)).size);
+  let asking = $state.raw<string[]>([]);
   const file = (id: string) => p.files.find((f) => f.id === id);
   const count = (id: string) => p.items.filter((i) => i.sheetId === id && i.status === "adopted").length;
-  const mb = (n: number) => `${(n / 1048576).toFixed(1)} MB`;
   const day = (s: string) => new Date(s).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
-  const superseded = $derived(p.sheets.flatMap((s) => s.history.map((h) => ({ s, h }))));
+  const groups = $derived.by((): GGroup[] => {
+    const old = p.sheets.flatMap((s) => s.history.map((h, n) => ({ s, h, n })));
+    return [
+      {
+        key: "now",
+        head: { label: "Sheets in this project", sub: String(p.sheets.length) },
+        rows: p.sheets.map((s) => {
+          const f = file(s.fileId);
+          const runs = e.runs.runs.filter((r) => r.sheetId === s.id);
+          return {
+            id: s.id, del: true, ...(s.scale?.source === "measured" ? {} : { mark: { level: "warn" as const, title: s.scale ? "Its scale is only as stated" : "It has no scale" } }),
+            cells: {
+              number: { text: s.number, edit: true, strong: true }, title: { text: s.title, edit: true }, rev: { text: s.rev, edit: true },
+              scale: s.scale?.source === "measured" ? { text: `Measured, 1:${ratioOf(s.scale.mmPerPt)}` } : s.scale ? { text: `Stated 1:${s.scale.ratio}, unchecked`, warn: true } : { text: "Not set", warn: true },
+              items: { text: String(count(s.id)), by: count(s.id) }, cable: { text: `${runs.reduce((n, r) => n + (r.totalM ?? 0), 0).toFixed(1)}`, by: runs.reduce((n, r) => n + (r.totalM ?? 0), 0) },
+              file: { text: `${f?.name ?? ""}${(f?.pages ?? 1) > 1 ? `, page ${s.page}` : ""}${f?.locked ? ", locked" : ""}`, grey: true }, added: { text: f ? day(f.added) : "", by: f ? Date.parse(f.added) : 0, grey: true },
+            },
+          };
+        }),
+      },
+      ...(old.length ? [{ key: "old", head: { label: "Superseded", sub: String(old.length) }, rows: old.map(({ s, h, n }) => ({ id: `${s.id}/${n}`, cells: { number: { text: sheetName(s) }, title: { text: s.title }, rev: { text: h.rev }, scale: { text: "" }, items: { text: "" }, cable: { text: "" }, file: { text: file(h.fileId)?.name ?? "", grey: true }, added: { text: `Replaced ${day(h.replaced)}`, grey: true } } })) }] : []),
+    ];
+  });
+  const set = (list: GSet[]) => e.edit((p) => { for (const { row, col, value } of list) p.sheets.find((s) => s.id === row.id)![col as "number" | "title" | "rev"] = value; });
+  let on = $state("");
 </script>
 
-<div class="page">
-  <div class="block">
-    <div class="row"><h2 class="grow">Drawings</h2><button class="primary" disabled={!!e.busy} onclick={() => input.click()}>Add PDFs…</button></div>
-    <input bind:this={input} type="file" accept="application/pdf,.pdf" multiple hidden onchange={(ev) => { const f = [...(ev.currentTarget.files ?? [])]; ev.currentTarget.value = ""; if (f.length) void e.addPdfs(f); }} />
-    <input bind:this={revInput} type="file" accept="application/pdf,.pdf" hidden onchange={(ev) => { const f = ev.currentTarget.files?.[0]; ev.currentTarget.value = ""; if (f) void e.newRevision(revOf, f); }} />
-    {#if p.sheets.length}
-      <div class="scroll">
-        <table class="grid">
-          <thead><tr><th>Drawing number</th><th>Title</th><th>Rev</th><th>Scale</th><th class="n">Items</th><th>File</th><th></th></tr></thead>
-          <tbody>
-            {#each p.sheets as s (s.id)}
-              <tr>
-                <td><input value={s.number} aria-label="Drawing number" onchange={(ev) => e.editSheet(s.id, (x) => (x.number = ev.currentTarget.value.trim()))} /></td>
-                <td style="min-width: 260px"><input value={s.title} aria-label="Title" onchange={(ev) => e.editSheet(s.id, (x) => (x.title = ev.currentTarget.value.trim()))} /></td>
-                <td><input style="width: 56px" value={s.rev} aria-label="Revision" onchange={(ev) => e.editSheet(s.id, (x) => (x.rev = ev.currentTarget.value.trim()))} /></td>
-                <td>
-                  {#if s.scale?.source === "measured"}<span class="pill">Measured, 1:{ratioOf(s.scale.mmPerPt)}</span>
-                  {:else if s.scale}<span class="pill wait">Stated 1:{s.scale.ratio}, not checked</span>
-                  {:else}<span class="pill wait">Not set</span>{/if}
-                </td>
-                <td class="n">{count(s.id)}</td>
-                <td class="muted">{file(s.fileId)?.name}{(file(s.fileId)?.pages ?? 1) > 1 ? `, page ${s.page}` : ""}<br />{mb(file(s.fileId)?.size ?? 0)}, added {day(file(s.fileId)?.added ?? "")}{file(s.fileId)?.locked ? ", locked" : ""}</td>
-                <td class="n">
-                  {#if asking === s.id}
-                    <button class="small danger" onclick={() => { e.removeSheet(s.id); asking = ""; }}>Remove it and its {count(s.id)} items</button>
-                    <button class="small" onclick={() => (asking = "")}>Keep</button>
-                  {:else}
-                    <button class="small" onclick={() => { e.sheetId = s.id; e.tab = "takeoff"; }}>Open</button>
-                    <button class="small" disabled={!!e.busy} onclick={() => { revOf = s.id; revInput.click(); }}>New revision…</button>
-                    <button class="small quiet" onclick={() => (asking = s.id)}>Remove</button>
-                  {/if}
-                </td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
-      </div>
-    {:else}
-      <button class="drop" onclick={() => input.click()}>Drop drawings here, or click to pick them</button>
-    {/if}
-  </div>
-  {#if superseded.length}
-    <div class="block">
-      <h3>Superseded</h3>
-      <table class="grid">
-        <thead><tr><th>Drawing</th><th>Rev</th><th>File</th><th>Replaced</th></tr></thead>
-        <tbody>{#each superseded as x (x.h.fileId + x.h.page)}<tr><td>{x.s.number || x.s.title}</td><td>{x.h.rev}</td><td class="muted">{file(x.h.fileId)?.name}</td><td class="muted">{day(x.h.replaced)}</td></tr>{/each}</tbody>
-      </table>
-    </div>
-  {/if}
-  <div class="block details">
-    <h3>Project</h3>
-    <div class="two" style="margin-top: 8px">
-      {#each [["number", "Project number"], ["client", "Client"], ["site", "Site"]] as const as [k, name] (k)}
-        <label class="field">{name}<input value={p[k]} onchange={(ev) => e.edit((x) => (x[k] = ev.currentTarget.value.trim()))} /></label>
-      {/each}
-    </div>
-  </div>
-</div>
+{#if p.sheets.length}
+  <DataGrid
+    label="Drawings" store="drawings" {groups} oncells={set}
+    cols={[{ key: "number", label: "Drawing number", w: 190 }, { key: "title", label: "Title", w: 260 }, { key: "rev", label: "Rev", w: 48 }, { key: "scale", label: "Scale", w: 160 }, { key: "items", label: "Items", w: 60, num: true }, { key: "cable", label: "Cable m", w: 74, num: true }, { key: "file", label: "PDF", w: 220 }, { key: "added", label: "Added", w: 120 }]}
+    onpick={(rows) => { e.gridPicked = rows.length; on = rows.length === 1 && p.sheets.some((s) => s.id === rows[0]!.id) ? rows[0]!.id : ""; if (on) e.pick({ sheet: on }); }}
+    go="Open it"
+    ongo={(r) => { if (!p.sheets.some((s) => s.id === r.id)) return; e.pick({ sheet: r.id }); e.tab = "takeoff"; }}
+    ondelete={(rows) => (asking = rows.map((r) => r.id))}
+    count="{p.sheets.length} {p.sheets.length === 1 ? 'sheet' : 'sheets'} from {pdfs} {pdfs === 1 ? 'PDF' : 'PDFs'}"
+  >
+    {#snippet tools()}
+      <button class="small" disabled={!!e.busy} onclick={onadd}>+ PDFs…</button>
+      <button class="small" disabled={!on || !!e.busy} title="Swap this sheet for its next revision, keeping what's taken off" onclick={() => onrevise(on)}>New revision…</button>
+      {#if asking.length}
+        <button class="small danger" onclick={() => { for (const id of asking) e.removeSheet(id); asking = []; }}>Remove {asking.length === 1 ? sheetName(p.sheets.find((s) => s.id === asking[0]) ?? p.sheets[0]!) : `${asking.length} sheets`} and {asking.reduce((n, id) => n + count(id), 0)} items</button><button class="small" onclick={() => (asking = [])}>Keep</button>
+      {:else}<button class="small" disabled={!on} onclick={() => (asking = [on])}>Remove</button>{/if}
+    {/snippet}
+  </DataGrid>
+{:else}
+  <div class="page"><button class="drop" onclick={onadd}>Drop this project's drawings here, or click to pick them. Every page is a sheet of the one project.</button></div>
+{/if}
 
 <style>
-  .drop { width: 100%; padding: 60px 20px; border: 2px dashed var(--line-strong); background: var(--raised); font-size: 15px; color: var(--text-2); }
-  .details { max-width: 640px; }
+  .drop { width: 100%; padding: 60px 20px; border: 2px dashed var(--line-strong); background: var(--raised); font-size: 15px; color: var(--text-2); white-space: normal; }
 </style>

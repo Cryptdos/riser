@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PDFDocument } from "pdf-lib";
 import { bidPack, quotation } from "../src/core/bidpdf";
-import { type Project, newProject, newType } from "../src/core/model";
+import { type Company, type Project, newProject, newType, noCompany } from "../src/core/model";
 import { ConfigFile } from "../src/server/access";
 import { createApp } from "../src/server/app";
 import { Library, Storage } from "../src/server/storage";
@@ -54,9 +54,24 @@ describe("projects", () => {
     expect((await call(`/api/projects/${id}/drawings/..%2F..%2Fsettings`)).status).toBeGreaterThanOrEqual(400);
   });
   test("lists as CSV, and the summary", async () => {
-    for (const w of ["takeoff", "runs", "points", "ferrule", "estimate"]) expect((await call(`/api/projects/${id}/csv/${w}`)).status).toBe(200);
+    for (const w of ["takeoff", "runs", "containment", "points", "ferrule", "estimate"]) expect((await call(`/api/projects/${id}/csv/${w}`)).status).toBe(200);
     expect((await call(`/api/projects/${id}/csv/toString`)).status).toBe(404);
     expect(await (await call(`/api/projects/${id}/summary`)).json()).toMatchObject({ runs: [], points: [] });
+  });
+  test("the company is Riser's own, taken from an older project once and never given back in one", async () => {
+    const paper = async () => ((await (await call("/api/paper")).json()) as { company: Company }).company;
+    const p = (await (await call(`/api/projects/${id}`)).json()) as Project;
+    const co = { ...noCompany(), name: "Example Ltd" };
+    await call(`/api/projects/${id}`, { method: "PUT", body: JSON.stringify({ ...p, company: co }) });
+    expect(((await (await call(`/api/projects/${id}`)).json()) as Project).company).toBeUndefined();
+    expect((await paper()).name).toBe("Example Ltd");
+    await call("/api/paper", { method: "PUT", body: JSON.stringify({ company: { ...co, name: "Other Ltd", logo: "https://example.com/x.png" }, bid: { terms: "30 days" } }) });
+    await call(`/api/projects/${id}`);
+    expect(await paper()).toMatchObject({ name: "Other Ltd" });
+    expect((await paper()).logo).toBeUndefined();
+    const next = ((await (await post("/api/projects", { name: "Next" })).json()) as { id: string }).id;
+    expect(((await (await call(`/api/projects/${next}`)).json()) as Project).bid.terms).toBe("30 days");
+    await call(`/api/projects/${next}`, { method: "DELETE" });
   });
   test("deleting keeps it in Deleted", async () => {
     expect((await call(`/api/projects/${id}`, { method: "DELETE" })).status).toBe(200);
@@ -109,7 +124,7 @@ describe("bid pack", () => {
         const p = project();
         p.bid.pricing = pricing;
         const pdf = await sheet({ rotate });
-        const page = await last(await bidPack(p, { pdf: async () => pdf, image: async () => null }));
+        const page = await last(await bidPack(p, noCompany(), { pdf: async () => pdf, image: async () => null }));
         const { width, height } = page.getSize();
         // Longer by its key: at the foot as it's viewed.
         expect(rotate ? [height, width > H] : [width, height > H]).toEqual([W, true]);
@@ -117,19 +132,20 @@ describe("bid pack", () => {
       }
   });
   test("a locked drawing goes in as its picture", async () => {
-    const page = await last(await bidPack(project(true), { pdf: async () => { throw new Error("locked"); }, image: async () => new Uint8Array(JPEG) }));
+    const page = await last(await bidPack(project(true), noCompany(), { pdf: async () => { throw new Error("locked"); }, image: async () => new Uint8Array(JPEG) }));
     expect(page.getSize().width).toBe(W);
   });
   test("a client's quotation is a page, and runs on where there's more to say", async () => {
     const p = project();
-    const pages = async () => (await PDFDocument.load(await quotation(p))).getPageCount();
+    let co: Company = noCompany();
+    const pages = async () => (await PDFDocument.load(await quotation(p, co))).getPageCount();
     expect(await pages()).toBe(1);
-    p.company = { name: "Example Ltd", address: "1\n2\n3", contact: "", phone: "", email: "", colour: "#ffff00", foot: "No. 1" };
+    co = { name: "Example Ltd", address: "1\n2\n3", contact: "", phone: "", email: "", colour: "#ffff00", foot: "No. 1" };
     p.bid.exclusions = Array.from({ length: 60 }, (_, i) => `Exclusion ${i}`);
     expect(await pages()).toBe(2);
   });
   test("no cost of ours in the PDF's own details", async () => {
-    const doc = await PDFDocument.load(await bidPack(project(), { pdf: () => sheet(), image: async () => null }));
+    const doc = await PDFDocument.load(await bidPack(project(), noCompany(), { pdf: () => sheet(), image: async () => null }));
     expect(doc.getTitle()).toBe("Example: Controls installation");
   });
 });

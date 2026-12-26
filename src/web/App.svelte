@@ -11,13 +11,20 @@
   let key = $state("");
 
   async function route() {
-    const id = decodeURIComponent(/^#\/p\/(.+)$/.exec(location.hash)?.[1] ?? "");
-    if (editor?.id === id) return;
+    const [, rawId = "", sheet = ""] = /^#\/p\/([^/]+)(?:\/(.+))?$/.exec(location.hash) ?? [];
+    const id = decodeURIComponent(rawId);
+    const open = () => {
+      if (sheet && editor?.project.sheets.some((s) => s.id === sheet)) editor.pick({ sheet });
+    };
+    if (editor && editor.id === id) return open();
     editor?.close();
     editor = null;
     ready = false;
     try {
-      if (id) editor = await Editor.open(id);
+      if (id) {
+        editor = await Editor.open(id);
+        open();
+      }
       else await call("/api/projects");
       locked = false;
     } catch (e) {
@@ -78,7 +85,7 @@
 <style>
   .lock { max-width: 320px; margin: 18vh auto; display: grid; gap: 10px; justify-items: start; }
   .lock input { width: 100%; }
-  .toasts { position: fixed; right: 16px; bottom: 16px; display: grid; gap: 8px; z-index: 50; max-width: 420px; }
+  .toasts { position: fixed; right: 16px; bottom: 36px; display: grid; gap: 8px; z-index: 70; max-width: 420px; }
   .toast { display: flex; gap: 10px; align-items: start; justify-content: space-between; padding: 9px 10px 9px 13px; background: var(--panel); border: 1px solid var(--line-strong); border-left: 4px solid var(--accent); border-radius: 5px; box-shadow: 0 4px 16px var(--shadow); font-size: 13px; }
   .toast.good { border-left-color: var(--good); }
   .toast.error { border-left-color: var(--error); }

@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { checks } from "../src/core/checks";
 import { toCsv } from "../src/core/csv";
-import { estimate, quoted } from "../src/core/estimate";
+import { bySheet, estimate, quoted } from "../src/core/estimate";
 import { adopt, cutOff, mergeSuggestions, revise, suggest } from "../src/core/link";
 import { crop, findSimilar, reshaped } from "../src/core/match";
 import { type Item, type Project, checkProject, newProject, newType } from "../src/core/model";
 import { ferruleCsv, pointRows } from "../src/core/points";
-import { busOrder, cableTotals, computeRuns, lengthOf } from "../src/core/runs";
+import { busOrder, cableTotals, computeRuns, lengthOf, routeLengths } from "../src/core/runs";
 import { type Word, families, legendName, patternTest, readTitleBlock, splitLine } from "../src/core/text";
 import { VAVS, raster } from "./sheet";
 
@@ -167,7 +167,67 @@ describe("runs", () => {
   });
 });
 
+describe("containment", () => {
+  /** An outstation at 100,100, a tray along y = 300 with a leg up to it, and a device off each end. */
+  const laid = () => {
+    const { p, dev } = job();
+    dev.cables.push({ id: "r", cableId: p.cables[0]!.id, to: "panel", allowance: 0, qty: 1 });
+    p.items = [item("os", "s1", "OS-1", 100, 100), item("dev", "s1", "FCU-1", 600, 350), item("dev", "s1", "FCU-2", 150, 110)];
+    const kindId = p.containment[0]!.id;
+    p.routes.push({ id: "main", sheetId: "s1", kindId, name: "Main", pts: [{ x: 120, y: 300 }, { x: 900, y: 300 }], allowance: 0 }, { id: "leg", sheetId: "s1", kindId, name: "Leg", pts: [{ x: 120, y: 110 }, { x: 120, y: 302 }], allowance: 2 });
+    return p;
+  };
+  test("a cable goes to it, along it past a junction, and off by the outstation", () => {
+    const p = laid();
+    const far = computeRuns(p).runs.find((r) => r.to === "FCU-1")!;
+    // Up 5 m, 48 m along, 19 m of leg, and 3 m to the outstation.
+    expect([far.routeM, far.onM]).toEqual([75, 67]);
+    expect(far.on!.filter(Boolean)).toEqual(["leg", "main"]);
+    // Nobody goes round by the tray to something next to it.
+    expect(computeRuns(p).runs.find((r) => r.to === "FCU-2")!.on).toBeUndefined();
+  });
+  test("straight across where it's asked, and by hand where it's drawn", () => {
+    const p = laid();
+    p.types[0]!.cables[0]!.direct = true;
+    expect(computeRuns(p).runs.every((r) => !r.on)).toBe(true);
+    delete p.types[0]!.cables[0]!.direct;
+    p.paths["r:i-FCU-1"] = { from: "i-OS-1", to: "i-FCU-1", pts: [{ x: 0, y: 0 }, { x: 600, y: 100 }, { x: 0, y: 0 }] };
+    expect(computeRuns(p).runs.find((r) => r.to === "FCU-1")).toMatchObject({ drawn: true, routeM: 75 });
+  });
+  test("pieces that don't meet are said, and measured, priced and counted apart", () => {
+    const p = laid();
+    expect(computeRuns(p).apart).toEqual([]);
+    expect(routeLengths(p, computeRuns(p).runs)).toEqual([{ routeId: "main", m: 78, cables: 1 }, { routeId: "leg", m: 21.2, cables: 1 }]);
+    const line = () => estimate(p).lines.find((l) => l.section === "Containment");
+    expect(line()).toMatchObject({ qty: 110, unit: "m" });
+    p.containment[0]!.byOthers = true;
+    expect(line()).toBeUndefined();
+    p.routes[0]!.pts[0]!.x = 200;
+    expect(computeRuns(p).apart).toEqual(["s1"]);
+    expect(checks(p).some((c) => c.text.includes("in pieces"))).toBe(true);
+  });
+  test("a bus follows it too", () => {
+    const p = laid();
+    p.types[0]!.cables[0]!.to = "bus";
+    p.items.push(item("dev", "s1", "FCU-3", 800, 250));
+    expect(computeRuns(p).runs.map((r) => r.to)).toEqual(["FCU-2", "FCU-1", "FCU-3"]);
+    expect(computeRuns(p).runs.at(-1)!.routeM).toBe(30);
+  });
+});
+
 describe("points and money", () => {
+  test("a rate built up, a line's own profit, wastage and discount, over every sheet", () => {
+    const { p, dev } = job();
+    p.sheets.push({ ...p.sheets[0]!, id: "s2", number: "EX-2" });
+    p.items = [item("dev", "s1", "FCU-1", 0, 0), item("dev", "s2", "FCU-2", 0, 0)];
+    p.rates = { ...p.rates, labour: 50, contingencyPct: 10, markupPct: 20, discountPct: 5 };
+    Object.assign(dev, { supply: 70, hours: 0.5, plant: 3, sub: 2 });
+    p.extras.push({ id: "x", section: "Preliminaries", description: "Site set-up", qty: 2, unit: "days", supply: 100, markup: 0 });
+    const e = estimate(p);
+    expect(e.lines.map((l) => [l.ref, l.cost, l.sell, l.sellTotal])).toEqual([["1.01", 100, 132, 264], ["2.01", 100, 110, 220]]);
+    expect(e).toMatchObject({ hours: 1, supply: 340, labour: 50, plant: 6, sub: 4, cost: 400, gross: 484, discount: 24.2, sell: 459.8 });
+    expect(bySheet(p, e.lines[0]!).map((x) => [x.name, x.qty])).toEqual([["EX-1", 1], ["EX-2", 1]]);
+  });
   test("Ferrule's columns: a row a wired point, one comms row a networked device", () => {
     const { p, dev } = job();
     dev.points.push({ id: "a", name: "Enable", io: "DO", signal: "Volt-free" }, { id: "b", name: "Fault", io: "DI", signal: "", net: true });
@@ -186,7 +246,7 @@ describe("points and money", () => {
     p.rates = { ...p.rates, labour: 40, overheadPct: 10, markupPct: 10 };
     dev.supply = 100;
     dev.hours = 0.5;
-    p.extras.push({ id: "x", description: "Panel", qty: 1, unit: "item" }, { id: "y", description: "Free issue", qty: 1, unit: "item", rate: 0 });
+    p.extras.push({ id: "x", section: "Other items", description: "Panel", qty: 1, unit: "item" }, { id: "y", section: "Preliminaries", description: "Free issue", qty: 1, unit: "item", supply: 0 });
     const e = estimate(p);
     expect(e.lines.find((l) => l.description === "Fan coil unit")!.sellTotal).toBe(290.4);
     expect(e.unpriced.map((l) => l.description).sort()).toEqual(["Outstation", "Panel"]);
@@ -196,9 +256,21 @@ describe("points and money", () => {
     expect(quoted(p)).toBe(500);
     delete p.bid.price;
     p.types.find((t) => t.id === "os")!.supply = 0;
-    p.extras[0]!.rate = 10;
+    p.extras[0]!.supply = 10;
     expect(quoted(p)).toBe(estimate(p).sell);
   });
+});
+
+test("a project from an earlier Riser is filled in", () => {
+  const { p } = job();
+  const old = structuredClone(p) as unknown as Record<string, unknown>;
+  for (const k of ["containment", "routes", "sections"]) delete old[k];
+  old.rates = { wastePct: 10, overheadPct: 0, markupPct: 0, pointWired: 12 };
+  old.extras = [{ id: "x", description: "Panel", qty: 1, unit: "item", rate: 9 }];
+  const now = checkProject(old);
+  expect(now.rates).toMatchObject({ wired: { supply: 12 }, net: {}, vatPct: 20 });
+  expect(now.extras[0]).toEqual({ id: "x", section: "Other items", description: "Panel", qty: 1, unit: "item", supply: 9 });
+  expect(now.routes).toEqual([]);
 });
 
 test("a project that isn't whole is refused", () => {

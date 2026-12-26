@@ -1,31 +1,41 @@
 # Riser
 
-A small takeoff tool for building services controls: count devices off PDF drawings, measure the cable back to the outstation, list the points, price it, and send out a bid pack as one PDF. One portable program, nothing to install, and it works with no internet.
+A small takeoff tool for building services controls: count devices off PDF drawings, measure the cable back to the outstation along the containment you draw, list the points, price it, and send out the bid as a PDF. One portable program, nothing to install, and it works with no internet.
 
 ## Run it
 
-Put `riser.exe` in a folder of its own and double-click it. It opens in your browser. Close its window, or use **Settings > Quit Riser**, to stop it. Projects are kept in a `projects` folder beside the program: a folder each, with the drawings inside, so a project can be copied, zipped or backed up as it is.
+Put `riser.exe` in a folder of its own and double-click it. It opens in your browser. Close its window, or use **Settings > This Riser > Quit Riser**, to stop it. Projects are kept in a `projects` folder beside the program: a folder each, with the drawings inside, so a project can be copied, zipped or backed up as it is.
 
 The program isn't signed, so Windows may ask before running it the first time.
+
+## How it's laid out
+
+A **project** is the whole job, with every floor's drawings as sheets in it. They're counted, costed and bid together, and the first page lists each project's sheets under it.
+
+The workbenches along the top go in order: Drawings, Takeoff, Runs, Points, Estimate and Bid (Alt+1 to 6). Whatever is picked shows in **Properties**, which floats over the drawing with the **Browser** and can be dragged, sized or folded away. The bar along the foot says what the keys do, how many are picked, where the pointer is, the sheet, the zoom and when it was last saved.
+
+Every list is a grid worked like a spreadsheet: type over a cell, use the arrows and Shift, copy to and from Excel, sort by a heading, and put a sum such as `12*2.5` in a number. Ctrl+Z undoes anything.
+
+**Settings** holds what's yours, not a project's: your name, company, logo, address and the terms bids usually have. Set them once and every project uses them.
 
 ## A job from start to finish
 
 1. **Drawings.** Drop the PDFs in. Riser reads each sheet's number, title, revision and stated scale, and keeps the register. A new revision replaces the old sheet: what moved is followed, what's gone is flagged, and what's new is suggested.
-2. **Takeoff.** Riser lists the families of tags on the sheet (`VAV-*`, `FCU-*`, `T`). *Take off* suggests every one. Draw a tight box round one symbol and it finds every shape like it, with or without tags, turned and mirrored too. A slider sets how alike they have to be, and it can look for other sizes and angles. It flags symbols with no tag and tags with no symbol. Nothing counts until you adopt it: **A** adopts, **R** rejects, the arrows move along.
+2. **Takeoff.** Riser lists the families of tags on the sheet (`VAV-*`, `FCU-*`, `T`). *Take off* suggests every one. Draw a tight box round one symbol and it finds every shape like it, with or without tags, turned and mirrored too. You can set how alike they have to be, and it can look for other sizes and angles. It flags symbols with no tag and tags with no symbol. Nothing counts until you adopt it: **A** adopts, **R** rejects, the arrows move along.
 3. **What isn't drawn.** Place devices by hand, or one beside every device of another type, such as a supply air sensor to each VAV. They're marked as added all the way through to the bid.
 4. **Scale.** Measure a known dimension on each sheet. Riser doesn't trust the title block, since a PDF is often printed or cropped to another size, and it says so in the checks and the bid until you've measured.
-5. **Runs.** Give a type its cables: back to the outstation, on a bus from one device to the next, or to the nearest of another type, with an allowance for each run. Drag a route to bend it. Cables to an outstation on another sheet go by a *riser*. Runs of anything else can be drawn by hand.
-6. **Points.** Set them once for a type. A device can be wired point by point or sit on the network. *Export for Ferrule* gives a CSV that Ferrule's points import takes as it is.
-7. **Estimate.** Supply cost and hours for each line, a labour rate, wastage, overheads and mark-up. A line with no price is flagged and never counted as nothing; 0 is free issue.
-8. **Bid.** Two PDFs from the one job, both on your own headed paper with your logo and colour:
+5. **Runs.** Give a type its cables: back to the outstation, on a bus from one device to the next, or to the nearest of another type, with an allowance for each run. Draw the **containment** and the cables follow it: each takes the shortest way on to it, along it and off by the outstation. Trays and trunking that touch are joined. Containment is measured and priced itself, or marked as by others, and each length says the most cables along it. A route can still be bent by hand, and a cable can be set to go straight across. Heights aren't modelled: allowances and wastage cover them. Cables to an outstation on another sheet go by a *riser*. Runs of anything else can be drawn by hand.
+6. **Points.** Set them once for a type. A device can be wired point by point or sit on the network. *Points for Ferrule* gives a CSV that Ferrule's points import takes as it is.
+7. **Estimate.** Sections and numbered lines, each with material, hours, plant, subcontract, wastage and profit. The labour rate, overheads, contingency, discount and VAT are set once. The takeoff fills in the quantities, and lines of your own can be added to any section. A line with no price is flagged and never counted as nothing; 0 is free issue.
+8. **Bid.** Two PDFs from the one job, both on your own headed paper with your logo and colour. The scope, assumptions, exclusions and reference are typed once and are the same in both:
    - **Client quotation:** a page or two with the scope, what's included, one price, exclusions, terms and somewhere to sign. No rates or schedules. The price is the estimate's, or one you type. While any line is unpriced it says "To be confirmed" rather than a total that's short.
-   - **Detailed pack:** quantities, device, cable and points schedules, and the marked-up drawings. Send it with blank rates for a contractor to fill in, with quantities only, with one total, or priced line by line. Your cost and mark-up are never in it.
+   - **Detailed pack:** quantities, device, cable, containment and points schedules, and the marked-up drawings. Send it with blank rates for a contractor to fill in, with quantities only, with one total, or priced line by line. Your cost and mark-up are never in it.
 
-**Check**, at the top right, lists what would make the bid wrong. Ctrl+Z undoes anything.
+**Check** lists what would make the bid wrong, by kind or by sheet, and takes you to each.
 
 ## On the network
 
-Riser answers only its own computer until you turn on **Settings > Network access**. Others then open the address shown and give the access key once. It's plain HTTP, meant for an office network and not for the internet. If two people change one project at the same time, the second is asked which to keep.
+Riser answers only its own computer until you turn on **Settings > Other computers**. Others then open the address shown and give the access key once. It's plain HTTP, meant for an office network and not for the internet. If two people change one project at the same time, the second is asked which to keep.
 
 Everything the interface does goes through an [API](docs/API.md), so other programs can use it too.
 

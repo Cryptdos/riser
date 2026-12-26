@@ -4,10 +4,10 @@ import { streamSSE } from "hono/streaming";
 import { existsSync } from "node:fs";
 import { bidPack, quotation } from "../core/bidpdf";
 import { checks } from "../core/checks";
-import { estimate, estimateCsv, runsCsv, takeoffCsv } from "../core/estimate";
+import { estimate, containmentCsv, estimateCsv, runsCsv, takeoffCsv } from "../core/estimate";
 import { type Project, RiserError } from "../core/model";
 import { ferruleCsv, pointRows, pointsCsv } from "../core/points";
-import { cableTotals, computeRuns } from "../core/runs";
+import { cableTotals, computeRuns, containmentTotals } from "../core/runs";
 import { type ConfigFile, givenKey, isLocal, newKey, sameKey, trustedOrigin } from "./access";
 import type { AssetSource } from "./assets";
 import { type Library, type Storage, slug } from "./storage";
@@ -86,13 +86,19 @@ export function createApp(o: AppOptions) {
     return c.json({ ok: true });
   });
 
+  // The company the bids are from, for every project.
+  app.get("/api/paper", async (c) => c.json(await o.library.paper()));
+  app.put("/api/paper", async (c) => c.json(await o.library.savePaper(await body(c))));
+
   app.get("/api/projects", async (c) => c.json(await storage.list()));
   app.post("/api/projects", async (c) => {
     const { name } = await body(c);
-    return c.json({ id: await storage.create(String(name ?? ""), await o.library.read()) }, 201);
+    return c.json({ id: await storage.create(String(name ?? ""), await o.library.starter()) }, 201);
   });
   app.get("/api/projects/:id", async (c) => {
     const { project, version } = await storage.load(c.req.param("id"));
+    await o.library.adopt(project);
+    delete project.company;
     c.header("etag", `"${version}"`);
     c.header("cache-control", "no-store");
     return c.json(project);
@@ -114,8 +120,7 @@ export function createApp(o: AppOptions) {
     return c.json({ ok: true });
   });
   app.post("/api/projects/:id/library", async (c) => {
-    const { project } = await storage.load(c.req.param("id"));
-    await (c.req.query("only") === "company" ? o.library.company(project) : o.library.write(project));
+    await o.library.write((await storage.load(c.req.param("id"))).project);
     return c.json({ ok: true });
   });
   // Tells an open page when its project is changed by something else.
@@ -154,9 +159,9 @@ export function createApp(o: AppOptions) {
     const { project: p } = await storage.load(c.req.param("id"));
     const { runs, problems } = computeRuns(p);
     const types = p.types.map((t) => ({ id: t.id, name: t.name, code: t.code, adopted: p.items.filter((i) => i.typeId === t.id && i.status === "adopted").length, suggested: p.items.filter((i) => i.typeId === t.id && i.status === "suggested").length }));
-    return c.json({ name: p.name, types, cables: cableTotals(p, runs), runs, problems, points: pointRows(p), estimate: estimate(p), checks: checks(p) });
+    return c.json({ name: p.name, types, cables: cableTotals(p, runs), containment: containmentTotals(p), runs, problems, points: pointRows(p), estimate: estimate(p), checks: checks(p, (await o.library.paper()).company) });
   });
-  const csvs: Record<string, [string, (p: Project, q?: string) => string]> = { takeoff: ["Takeoff", takeoffCsv], runs: ["Cable schedule", runsCsv], points: ["Points list", pointsCsv], ferrule: ["Ferrule points", ferruleCsv], estimate: ["Estimate", estimateCsv] };
+  const csvs: Record<string, [string, (p: Project, q?: string) => string]> = { takeoff: ["Takeoff", takeoffCsv], runs: ["Cable schedule", runsCsv], containment: ["Containment schedule", containmentCsv], points: ["Points list", pointsCsv], ferrule: ["Ferrule points", ferruleCsv], estimate: ["Estimate", estimateCsv] };
   app.get("/api/projects/:id/csv/:what", async (c) => {
     const csv = Object.hasOwn(csvs, c.req.param("what")) ? csvs[c.req.param("what")] : undefined;
     if (!csv) throw new RiserError("No such list", 404);
@@ -166,8 +171,10 @@ export function createApp(o: AppOptions) {
   app.post("/api/projects/:id/bid", async (c) => {
     const id = c.req.param("id");
     const { project } = await storage.load(id);
+    await o.library.adopt(project);
+    const { company } = await o.library.paper();
     const client = c.req.query("for") === "client";
-    const bytes = client ? await quotation(project) : await bidPack(project, {
+    const bytes = client ? await quotation(project, company) : await bidPack(project, company, {
       pdf: async (f) => new Uint8Array(await Bun.file(storage.drawing(id, f)).arrayBuffer()),
       image: async (f, n) => {
         const file = storage.pageImage(id, f, n);

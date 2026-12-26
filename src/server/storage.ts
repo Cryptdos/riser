@@ -6,7 +6,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import { PDFDocument, EncryptedPDFError } from "pdf-lib";
-import { type PdfFile, type Project, RiserError, checkProject, newId, newProject } from "../core/model";
+import { type Bid, type Company, type PdfFile, type Project, RiserError, checkProject, newId, newProject, noCompany, sheetName } from "../core/model";
 
 const BACKUPS = 30;
 const BACKUP_EVERY = 10 * 60 * 1000;
@@ -43,6 +43,8 @@ export interface Listed {
   client: string;
   sheets: number;
   items: number;
+  /** Its sheets, to look into it without opening it. */
+  list: { id: string; name: string; title: string; rev: string; items: number; waiting: number }[];
   saved: string;
   problem?: string;
 }
@@ -81,9 +83,13 @@ export class Storage {
       const saved = (await stat(file)).mtime.toISOString();
       try {
         const p = checkProject(JSON.parse(await readFile(file, "utf8")));
-        out.push({ id: e.name, name: p.name, number: p.number, client: p.client, sheets: p.sheets.length, items: p.items.filter((i) => i.status === "adopted").length, saved });
+        out.push({ id: e.name, name: p.name, number: p.number, client: p.client, sheets: p.sheets.length, items: p.items.filter((i) => i.status === "adopted").length, saved,
+          list: p.sheets.map((s) => {
+            const mine = p.items.filter((i) => i.sheetId === s.id);
+            return { id: s.id, name: sheetName(s), title: s.title, rev: s.rev, items: mine.filter((i) => i.status === "adopted").length, waiting: mine.filter((i) => i.status === "suggested").length };
+          }) });
       } catch (err) {
-        out.push({ id: e.name, name: e.name, number: "", client: "", sheets: 0, items: 0, saved, problem: (err as Error).message });
+        out.push({ id: e.name, name: e.name, number: "", client: "", sheets: 0, items: 0, list: [], saved, problem: (err as Error).message });
       }
     }
     return out.sort((a, b) => b.saved.localeCompare(a.saved));
@@ -96,7 +102,7 @@ export class Storage {
       let id = base;
       for (let n = 2; existsSync(join(this.dir, id)); n++) id = `${base}-${n}`;
       await mkdir(join(this.folder(id), "drawings"), { recursive: true });
-      await writeSafe(join(this.folder(id), "project.json"), JSON.stringify({ ...newProject(name.trim()), ...from, name: name.trim() }, null, 1));
+      await writeSafe(join(this.folder(id), "project.json"), JSON.stringify(checkProject({ ...newProject(name.trim()), ...from, name: name.trim() }), null, 1));
       return id;
     });
   }
@@ -193,10 +199,16 @@ export class Storage {
   }
 }
 
-/** What new projects start with, kept beside the projects: device types with their points and rates, cables, company. */
+/** What's Riser's own rather than any project's: the company its bids are from, and how they usually read. */
+export interface Paper {
+  company: Company;
+  /** What a new project's bid starts with. */
+  bid: Pick<Bid, "valid" | "terms" | "assumptions" | "exclusions">;
+}
+/** Kept beside the projects: that, and the device types, cables, containment and rates new projects start with. */
 export class Library {
   constructor(private readonly file: string) {}
-  async read(): Promise<Partial<Project>> {
+  private async read(): Promise<Partial<Project>> {
     if (!existsSync(this.file)) return {};
     try {
       const x = JSON.parse(await readFile(this.file, "utf8"));
@@ -206,16 +218,35 @@ export class Library {
       return {};
     }
   }
-  /** Only its paper: the company's details and the terms it quotes on. */
-  async company(p: Project): Promise<void> {
+  async starter(): Promise<Partial<Project>> {
+    const { company: _, ...rest } = await this.read();
+    return rest;
+  }
+  async paper(): Promise<Paper> {
+    const { company, bid } = await this.read();
+    return { company: { ...noCompany(), ...company }, bid: { valid: bid?.valid ?? "", terms: bid?.terms ?? "", assumptions: bid?.assumptions ?? [], exclusions: bid?.exclusions ?? [] } };
+  }
+  async savePaper(x: Partial<Paper>): Promise<Paper> {
+    const text = (v: unknown, most: number) => (typeof v === "string" ? v.slice(0, most) : "");
+    const list = (v: unknown) => (Array.isArray(v) ? v.filter((s): s is string => typeof s === "string" && !!s.trim()) : []);
+    const c = (x.company ?? {}) as Partial<Company>;
+    const company: Company = { name: text(c.name, 200), address: text(c.address, 1000), contact: text(c.contact, 200), phone: text(c.phone, 100), email: text(c.email, 200), foot: text(c.foot, 1000) };
+    if (c.logo && /^data:image\/(png|jpe?g);base64,/.test(c.logo)) company.logo = text(c.logo, 6_000_000);
+    if (c.colour && /^#[0-9a-f]{6}$/i.test(c.colour)) company.colour = c.colour;
     const was = await this.read();
-    const bid = { ...(was.bid ?? newProject("x").bid), valid: p.bid.valid, terms: p.bid.terms, exclusions: p.bid.exclusions };
-    await writeSafe(this.file, JSON.stringify({ ...was, company: p.company, bid }, null, 1));
+    const bid = { ...newProject("x").bid, ...was.bid, valid: text(x.bid?.valid, 200), terms: text(x.bid?.terms, 5000), assumptions: list(x.bid?.assumptions), exclusions: list(x.bid?.exclusions) };
+    await writeSafe(this.file, JSON.stringify({ ...was, company, bid }, null, 1));
+    return this.paper();
+  }
+  /** A project from before the company was Riser's own: its company is taken on, if none has been set. */
+  async adopt(p: Project): Promise<void> {
+    if (!p.company?.name) return;
+    const now = await this.paper();
+    if (!now.company.name) await this.savePaper({ ...now, company: p.company });
   }
   async write(p: Project): Promise<void> {
-    const { types, cables, rates, company, bid } = p;
+    const { types, cables, containment, rates, sections } = p;
     // The types without what belongs to this project's own sheets.
-    const keep: Partial<Project> = { types: types.map((t) => ({ ...t, examples: [], strictness: undefined })), cables, rates, company, bid: { ...bid, title: "Controls installation", reference: "", issue: "", to: "", returnBy: "", scope: "", price: undefined } };
-    await writeSafe(this.file, JSON.stringify(keep, null, 1));
+    await writeSafe(this.file, JSON.stringify({ ...(await this.read()), types: types.map((t) => ({ ...t, examples: [], strictness: undefined })), cables, containment, rates, sections }, null, 1));
   }
 }

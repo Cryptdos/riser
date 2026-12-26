@@ -21,12 +21,44 @@ export async function trying<T>(job: () => Promise<T>): Promise<T | undefined> {
     return undefined;
   }
 }
-export const theme = $state<{ dark: boolean }>({ dark: (localStorage.getItem("riser-theme") ?? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")) === "dark" });
-export function applyTheme() {
-  document.documentElement.dataset.theme = theme.dark ? "dark" : "light";
+export const THEMES = [["light", "Light"], ["dark", "Dark"], ["solarized-light", "Solarized light"], ["solarized-dark", "Solarized dark"]] as const;
+export const theme = $state({ name: localStorage.getItem("riser-theme") ?? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light") });
+export function applyTheme(name = theme.name) {
+  theme.name = THEMES.some(([k]) => k === name) ? name : "light";
+  localStorage.setItem("riser-theme", theme.name);
+  document.documentElement.dataset.theme = theme.name;
 }
-export function turnTheme() {
-  theme.dark = !theme.dark;
-  localStorage.setItem("riser-theme", theme.dark ? "dark" : "light");
-  applyTheme();
+/** Where floating panels were put, and what's folded, until the page is loaded again. */
+export const places = new Map<string, { pos: { x: number; y: number } | null; size: { w: number; h: number } | null; min: boolean }>();
+
+/** What's typed in a number's box: a number, a sum (12*2.5), or nothing. NaN where it's neither. */
+export function num(s: string): number | undefined {
+  const t = s.replace(/[£,\s%]/g, "").replace(/^=/, "").replace(/×/g, "*").replace(/÷/g, "/");
+  if (!t) return undefined;
+  let i = 0;
+  const atom = (): number => {
+    if (t[i] === "-") return i++, -atom();
+    if (t[i] === "(") {
+      i++;
+      const v = sum();
+      return t[i++] === ")" ? v : NaN;
+    }
+    const m = /^(\d+\.?\d*|\.\d+)/.exec(t.slice(i));
+    if (!m) return NaN;
+    i += m[0].length;
+    return Number(m[0]);
+  };
+  const product = (): number => {
+    let v = atom();
+    while (t[i] === "*" || t[i] === "/") v = t[i++] === "*" ? v * atom() : v / atom();
+    return v;
+  };
+  const sum = (): number => {
+    let v = product();
+    while (t[i] === "+" || t[i] === "-") v = t[i++] === "+" ? v + product() : v - product();
+    return v;
+  };
+  const v = sum();
+  return i === t.length && Number.isFinite(v) ? Math.round(v * 1e6) / 1e6 : NaN;
 }
+export const money = (x: number | undefined): string => (x === undefined ? "" : x.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
