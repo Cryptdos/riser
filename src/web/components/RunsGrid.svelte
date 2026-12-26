@@ -1,7 +1,7 @@
 <script lang="ts">
   /** Cables, containment, and the kinds of each with their prices: three grids in one place. */
   import { type Editor, cableFrom } from "../editor.svelte";
-  import { type Cable, type Containment, type LoopKind, LOOPS, type Price, newId, nextColour, sheetName } from "../../core/model";
+  import { type Cable, type Containment, type LoopKind, LOOPS, type Price, loopWord, newId, nextColour, sheetName } from "../../core/model";
   import { pulled, wayOf } from "../../core/estimate";
   import { CABLES } from "../../core/presets";
   import { type CableTotal, cableTotals, containmentTotals, loopTotals, orderBySheet, pulls } from "../../core/runs";
@@ -37,7 +37,7 @@
         return {
           id: `loop:${l.loopId}`, del: own,
           cells: {
-            from: { text: l.from, strong: true }, to: { text: l.units < 4 ? on.flatMap((r) => (r.back ? [] : [r.to])).join(", ") : kindsOn(on.flatMap((r) => r.itemId ?? [])) }, loop: { text: l.name, edit: own }, as: { text: LOOPS[l.as], edit: own },
+            from: { text: l.from, strong: true }, to: { text: l.units < 4 ? on.flatMap((r) => (r.back ? [] : [r.to])).join(", ") : kindsOn(on.flatMap((r) => r.itemId ?? [])) }, loop: { text: l.name, edit: own }, as: { text: loopWord(l.as, l.home), edit: own },
             cable: { text: c.name, edit: own }, sheet: { text: sheetName(sheets.get(l.sheetId)!) }, way: { text: on.some((r) => r.on) ? "Containment" : "Right-angle", grey: true },
             len: metre(whole ? on.reduce((s, r) => s + r.routeM!, 0) : undefined), on: on.some((r) => r.onM !== undefined) ? metre(on.reduce((s, r) => s + (r.onM ?? 0), 0)) : { text: "" },
             allow: metre(on.reduce((s, r) => s + r.allowanceM, 0)), qty: { text: String(on[0]!.qty), by: on[0]!.qty }, total: { ...metre(l.totalM), strong: true },
@@ -46,7 +46,7 @@
       }), ...mine.filter((r) => legs || !r.loopId).map((r) => ({
         id: r.key, del: !!r.freeId,
         cells: {
-          from: { text: r.from, strong: true, edit: !!r.freeId }, to: { text: r.to }, loop: { text: r.loop ?? "" }, as: { text: r.loopId ? LOOPS[r.as!] : "Separate", grey: !r.loopId },
+          from: { text: r.from, strong: true, edit: !!r.freeId }, to: { text: r.to }, loop: { text: r.loop ?? "" }, as: { text: r.loopId ? loopWord(r.as!, r.home) : "Separate", grey: !r.loopId },
           cable: { text: c.name, edit: !!r.freeId }, sheet: { text: sheetName(sheets.get(r.sheetId)!) },
           way: { text: wayOf(r), grey: !r.on && !r.drawn }, len: metre(r.routeM), on: r.onM === undefined ? { text: "" } : metre(r.onM),
           allow: metre(r.allowanceM, !r.back), qty: { text: String(r.qty), by: r.qty, edit: !!r.freeId }, total: { ...metre(r.totalM), strong: true },
@@ -113,9 +113,14 @@
           if (loop) {
             if (col === "loop") loop.name = v || loop.name;
             else if (col === "as") {
-              const as = (Object.keys(LOOPS) as LoopKind[]).find((k) => LOOPS[k].toLowerCase() === v.toLowerCase());
-              if (as) loop.as = as;
-              else bad++;
+              const home = v.toLowerCase() === loopWord("chain", true).toLowerCase();
+              const as = home ? "chain" : (Object.keys(LOOPS) as LoopKind[]).find((k) => LOOPS[k].toLowerCase() === v.toLowerCase());
+              if (!as) bad++;
+              else {
+                loop.as = as;
+                if (home) loop.home = true;
+                else delete loop.home;
+              }
             }
             else if (col === "cable") cableNamed(v) ? (loop.cableId = cableNamed(v)!) : bad++;
             continue;
@@ -174,7 +179,7 @@
   <DataGrid
     label="Cable runs" store="runs" folded groups={cableGroups} {tools} oncells={set}
     cols={[{ key: "from", label: "From", w: 120 }, { key: "to", label: "To", w: 130 }, { key: "loop", label: "Loop", w: 110 }, { key: "as", label: "Run as", w: 90, drop: true }, { key: "cable", label: "Cable", w: 170, drop: true }, { key: "sheet", label: "Sheet", w: 130 }, { key: "way", label: "Route", w: 90 }, { key: "len", label: "Route m", w: 72, num: true }, { key: "on", label: "On containment m", w: 118, num: true }, { key: "allow", label: "Allowance m", w: 88, num: true }, { key: "qty", label: "Cables", w: 60, num: true }, { key: "total", label: "Total m", w: 72, num: true }]}
-    choices={(_, c) => (c === "cable" ? [...p.cables.map((x) => x.name), ...CABLES.flatMap((g) => g.names).filter((n) => !p.cables.some((x) => x.name === n))] : c === "as" ? Object.values(LOOPS) : undefined)}
+    choices={(_, c) => (c === "cable" ? [...p.cables.map((x) => x.name), ...CABLES.flatMap((g) => g.names).filter((n) => !p.cables.some((x) => x.name === n))] : c === "as" ? [...Object.values(LOOPS), loopWord("chain", true)] : undefined)}
     ondelete={(rows) => e.edit((p) => { p.runs = p.runs.filter((r) => !rows.some((x) => x.id === `free:${r.id}`)); p.loops = p.loops.filter((l) => !rows.some((x) => x.id === `loop:${l.id}`)); })}
     selected={e.runKey ? [!legs && at?.loopId ? `loop:${at.loopId}` : e.runKey] : []}
     onpick={(rows) => { e.gridPicked = rows.length; const r = runs.find((r) => r.key === rows[0]?.id || `loop:${r.loopId}` === rows[0]?.id); if (r) e.pick({ sheet: r.sheetId, run: r.key }); }}

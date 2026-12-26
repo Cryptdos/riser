@@ -48,8 +48,17 @@ export interface Sheet {
   scale?: Scale;
   /** Areas nothing is taken off from: the title block, the legend. */
   exclude: Rect[];
+  /** Areas drawn to split the cabling: the devices in one, North say, share their own rings and chains. */
+  areas?: Area[];
   /** Earlier revisions, oldest first. */
   history: { fileId: string; page: number; rev: string; replaced: string }[];
+}
+
+/** A part of a sheet, by name. Boxes with the same name are one area, so it needn't be square. */
+export interface Area {
+  id: string;
+  name: string;
+  box: Rect;
 }
 
 /** What one of something costs, as an estimator builds a rate up. Unset is not priced yet; 0 is free issue. */
@@ -91,6 +100,11 @@ export interface CableRule {
   targetTypeId?: string;
   /** How many chains or rings its devices are shared between at each outstation; more where the cable takes no more on one. */
   loops?: number;
+  /**
+   * A daisy chain's far end brought back to the outstation, so its end-of-line termination is there and not hidden in the
+   * field, as RS-485 is wired: it's measured as a ring.
+   */
+  home?: boolean;
   /** Devices on one shared radial, and the cores each takes of it. */
   share?: number;
   cores?: number;
@@ -137,6 +151,8 @@ export interface Cable extends Price {
 }
 export type LoopKind = "ring" | "chain" | "shared";
 export const LOOPS: Record<LoopKind, string> = { ring: "Ring", chain: "Daisy chain", shared: "Shared radial" };
+/** What a loop is called, a chain that comes back to the outstation told apart. */
+export const loopWord = (as: LoopKind, home?: boolean): string => (as === "chain" && home ? "Daisy chain, back to the outstation" : LOOPS[as]);
 /** How many cores a cable's name says it has. */
 export const coresOf = (name: string | undefined): number | undefined => Number(/(\d+)[- ]?cores?\b/i.exec(name ?? "")?.[1]) || (/(\d+) pair/i.test(name ?? "") ? 2 * Number(/(\d+) pair/i.exec(name!)![1]) : undefined);
 /** Devices on each shared radial: as many as were asked for, or as the cable has cores for. */
@@ -149,6 +165,8 @@ export interface Loop {
   itemIds: string[];
   /** Back to where it started; or ending at the last, on the same cores or on cores of their own. */
   as: LoopKind;
+  /** A chain's far end brought back to the outstation. */
+  home?: boolean;
   linkCableId?: string;
   /** Metres added between one and the next: drops, rises and tails. */
   allowance: number;
@@ -414,7 +432,7 @@ export function checkProject(x: unknown): Project {
   fill(p);
   const sheets = new Set(p.sheets.map((s) => s.id));
   const types = new Set(p.types.map((t) => t.id));
-  for (const s of p.sheets) if (!Array.isArray(s.exclude) || !Array.isArray(s.history) || !(s.w > 0) || !(s.h > 0)) throw new RiserError(`Sheet ${s.number || s.id} is incomplete`);
+  for (const s of p.sheets) if (!Array.isArray(s.exclude) || !Array.isArray(s.history) || !(s.w > 0) || !(s.h > 0) || (s.areas !== undefined && (!Array.isArray(s.areas) || s.areas.some((a) => !a?.id || typeof a.name !== "string" || !(a.box?.w >= 0))))) throw new RiserError(`Sheet ${s.number || s.id} is incomplete`);
   for (const t of p.types) if (!Array.isArray(t.points) || !Array.isArray(t.cables) || !Array.isArray(t.examples)) throw new RiserError(`Type ${t.name || t.id} is incomplete`);
   for (const i of p.items) {
     if (!sheets.has(i.sheetId) || !types.has(i.typeId)) throw new RiserError(`${i.tag || "An item"} is on a sheet or of a type the project doesn't have`);
@@ -428,6 +446,8 @@ export const typeOf = (p: Project, i: Item): DeviceType => p.types.find((t) => t
 export const sheetName = (s: Sheet): string => s.number || s.title || `Page ${s.page}`;
 export const rectOf = (i: { x: number; y: number; w: number; h: number }): Rect => ({ x: i.x - i.w / 2, y: i.y - i.h / 2, w: i.w, h: i.h });
 export const within = (r: Rect, p: Pt): boolean => p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h;
+/** The area a place on a sheet is in, by name: the first drawn of those it's in. */
+export const areaAt = (s: Sheet | undefined, p: Pt): string => s?.areas?.find((a) => within(a.box, p))?.name ?? "";
 export const byTag = (a: { tag: string }, b: { tag: string }): number => a.tag.localeCompare(b.tag, "en", { numeric: true });
 /** What to say of a scale set from too short a distance: a millimetre out in picking its ends, across every run. */
 export function shortScale(s: Pick<Sheet, "scale">): string {

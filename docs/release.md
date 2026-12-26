@@ -2,6 +2,15 @@ A takeoff tool for building services controls: count devices off PDF drawings, m
 
 **To run it:** unzip, then double-click `riser.exe`. It opens in your browser. It isn't signed, so Windows may ask before running it the first time.
 
+**New in 1.4**
+
+- **Areas split the cabling.** Draw a box round part of a sheet and name it, North or South say: from the sheet's properties (+ Area) or by right-clicking the drawing. The devices in each area get rings and chains of their own, split further only where a cable takes no more devices on one. Devices outside every area are shared out as before. Two boxes with the same name make one area of a part that isn't square.
+- **RS-485 as it's wired:** a daisy chain whose far end comes back to the outstation, so the end-of-line termination is in the panel and not hidden in the field. Choosing an RS-485 cable sets it, and it's measured like a ring.
+- **Rings told apart on the drawing:** each ring or chain of a cable has its own shade and dash, cables that go the same way are drawn side by side, and pointing at one gives its name.
+- **How they were shared out is said:** under Rings or Chains, *Worked out* gives how many there are and the devices on each, which areas split them, and a warning where a cable's limit (32 on RS-485) made more than were asked for.
+- A cable made a ring or chain starts at 1 m on each length rather than 3 m. Projects you already have keep the allowances they were given.
+- Leaving part of a sheet out of the search is now **+ Leave out**, so it isn't mixed up with **+ Area**.
+
 **New in 1.3.1**
 
 - **Reviewing goes on with A, A, A.** However a suggestion is adopted or rejected (A or R, the review bar, its properties or its right-click menu), the next one is picked and shown, ready for the next A or R.
@@ -20,4 +29,4 @@ A takeoff tool for building services controls: count devices off PDF drawings, m
 - **Riser tells you when a newer one is out,** as Ferrule does, from GitHub's releases page. Nothing of yours is sent.
 - Ferrule's appearance settings (font, paper colour behind the drawing, buttons with names or icons), a sheet overview while zoomed in, windows that size from any edge, and Check grouped by kind.
 
-Projects from 1.0, 1.1 and 1.2 open as they are: put the new `riser.exe` over the old one.
+Projects from 1.0 to 1.3 open as they are: put the new `riser.exe` over the old one.

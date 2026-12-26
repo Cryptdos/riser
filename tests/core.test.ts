@@ -274,6 +274,50 @@ describe("runs", () => {
     const on = (n: number) => runs.filter((r) => r.loop === `OS-1 ring ${n}` && r.itemId).map((r) => r.to).sort();
     expect([on(1), on(2)].sort()).toEqual([["D0", "D1", "D2"], ["D3", "D4", "D5"]]);
   });
+  test("areas drawn split them, and a cable's limit splits an area further", () => {
+    const { p, dev } = job();
+    const rs = p.cables.find((c) => c.name === "RS-485 bus cable")!;
+    dev.cables.push({ id: "r", cableId: rs.id, to: "ring", allowance: 0, qty: 1 });
+    // Two rows of devices, one at the top and one at the bottom, with the outstation between.
+    p.items = [item("os", "s1", "OS-1", 500, 400), ...[100, 300, 700, 900].map((x, i) => item("dev", "s1", `N${i}`, x, 100)), ...[100, 300, 700, 900].map((x, i) => item("dev", "s1", `S${i}`, x, 700))];
+    p.sheets[0]!.areas = [{ id: "a1", name: "North", box: { x: 0, y: 0, w: 1000, h: 300 } }, { id: "a2", name: "South", box: { x: 0, y: 500, w: 1000, h: 300 } }];
+    const on = () => {
+      const { runs } = computeRuns(structuredClone(p));
+      return Object.fromEntries(loopTotals(runs).map((l) => [l.name, runs.filter((r) => r.loopId === l.loopId && r.itemId).map((r) => r.to).sort().join()]));
+    };
+    expect(on()).toEqual({ "OS-1 North ring": "N0,N1,N2,N3", "OS-1 South ring": "S0,S1,S2,S3" });
+    expect(loopTotals(computeRuns(p).runs).map((l) => [l.area, l.more ?? false])).toEqual([["North", false], ["South", false]]);
+    // Rings asked for go to what's in no area; an area has one of its own whatever's asked.
+    dev.cables[0]!.loops = 2;
+    p.items.push(item("dev", "s1", "X1", 450, 420), item("dev", "s1", "X2", 550, 420));
+    expect(on()).toEqual({ "OS-1 North ring": "N0,N1,N2,N3", "OS-1 South ring": "S0,S1,S2,S3", "OS-1 ring 1": "X1", "OS-1 ring 2": "X2" });
+    delete dev.cables[0]!.loops;
+    rs.busMax = 3;
+    const split = on();
+    expect(Object.keys(split).filter((n) => n.startsWith("OS-1 North")).sort()).toEqual(["OS-1 North ring 1", "OS-1 North ring 2"]);
+    expect(Object.entries(split).filter(([n]) => n.startsWith("OS-1 North")).map(([, v]) => v.split(",").length).sort()).toEqual([2, 2]);
+    // Said so, as these are more than were asked for: the two in no area fit on the one each that was.
+    expect(loopTotals(computeRuns(p).runs).map((l) => `${l.name}${l.more ? " more" : ""}`).sort()).toEqual(["OS-1 North ring 1 more", "OS-1 North ring 2 more", "OS-1 South ring 1 more", "OS-1 South ring 2 more", "OS-1 ring 1"]);
+    // Boxes with one name are one area.
+    rs.busMax = 32;
+    p.sheets[0]!.areas = [{ id: "a1", name: "West", box: { x: 0, y: 0, w: 400, h: 800 } }, { id: "a2", name: "West", box: { x: 400, y: 0, w: 100, h: 800 } }];
+    expect(on()["OS-1 West ring"]).toBe("N0,N1,S0,S1,X1");
+  });
+  test("a chain can end back at the outstation, as RS-485 is wired: measured as a ring", () => {
+    const { p, dev } = job();
+    const rs = p.cables.find((c) => c.name === "RS-485 bus cable")!;
+    dev.cables.push({ id: "r", cableId: rs.id, to: "bus", home: true, allowance: 1, qty: 1 });
+    p.items = [item("os", "s1", "OS-1", 100, 100), item("dev", "s1", "A", 300, 100), item("dev", "s1", "B", 300, 300), item("dev", "s1", "C", 100, 300)];
+    const { runs } = computeRuns(p);
+    expect(runs.map((r) => r.back ?? false)).toEqual([false, false, false, true]);
+    expect(loopTotals(runs)).toMatchObject([{ units: 3, as: "chain", home: true, totalM: 84, name: "OS-1 chain 1" }]);
+    delete dev.cables[0]!.home;
+    expect(loopTotals(computeRuns(p).runs)).toMatchObject([{ units: 3, as: "chain", totalM: 63 }]);
+    // One picked by hand too.
+    dev.cables[0]!.home = true;
+    p.loops.push({ id: "l", name: "Chain A", cableId: rs.id, itemIds: ["i-A", "i-B", "i-C"], as: "chain", home: true, allowance: 0, qty: 1 });
+    expect(loopTotals(computeRuns(p).runs)).toMatchObject([{ name: "Chain A", home: true, totalM: 80 }]);
+  });
   test("a loop picked by hand takes the place of the type's own cable of that kind", () => {
     const { p, dev } = job();
     const cableId = p.cables[3]!.id;

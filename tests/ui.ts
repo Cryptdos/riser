@@ -312,6 +312,34 @@ try {
     await pg.evaluate(() => [...document.querySelectorAll("button")].filter((b) => b.innerText === "Take off").at(-1)!.click());
     ok("and taken off again", (await state()).types[0]!.cables.length, 1);
 
+    // RS-485 as it's wired: a chain with its end back at the outstation, so measured as a ring.
+    await click("+ Cable");
+    await prop("Cable", "RS-485 bus cable");
+    ok("RS-485 chained back to the outstation, 1 m on each length", ((r) => [r.to, r.home, r.allowance])((await state()).types[0]!.cables.at(-1)!), ["bus", true, 1]);
+    ok("how many, said", await says("Worked out"), "1 chain: 5 devices");
+    s = await summary();
+    ok("its end comes back", ((l) => [l.units, s.runs.filter((x: any) => x.loopId === l.loopId).length])(s.loops.find((l: any) => l.home)), [5, 6]);
+    // An area drawn round the top row, named North: those have a chain of their own.
+    await pg.keyboard.press("Escape");
+    await pg.keyboard.press("Escape");
+    await click("+ Area", ".cact");
+    await drag(await on(60, 60), await on(580, 180));
+    ok("an area drawn", (await state()).sheets[0]!.areas?.map((a) => a.name), ["Area 1"]);
+    await prop("Area 1", "North");
+    s = await summary();
+    ok("split by it", s.loops.map((l: any) => `${l.name}: ${l.units}`).sort(), ["OS-01-01 North chain: 3", "OS-01-01 chain 1: 2"]);
+    await shot("area");
+    await click("Variable air volume box", ".browser button");
+    ok("and said so", [await says("Worked out"), await pg.evaluate(() => [...document.querySelectorAll<HTMLElement>(".pgrid .note")].some((n) => n.innerText === "Split by the areas drawn: North."))], ["2 chains: 2 + 3 devices", true]);
+    await pg.keyboard.press("Escape");
+    await pg.keyboard.press("Escape");
+    await pg.evaluate(() => [...document.querySelectorAll<HTMLElement>(".pgrid .row")].find((x) => x.querySelector("label")?.textContent === "Area 1")!.querySelector<HTMLButtonElement>("button.after")!.click());
+    await Bun.sleep(200);
+    ok("the area removed", [(await state()).sheets[0]!.areas, (await summary()).loops.length], [[], 1]);
+    await click("Variable air volume box", ".browser button");
+    await pg.evaluate(() => [...document.querySelectorAll("button")].filter((b) => b.innerText === "Take off").at(-1)!.click());
+    ok("RS-485 taken off", (await state()).types[0]!.cables.length, 1);
+
     // A run by hand.
     await click("Draw run");
     await pg.mouse.click(...(await on(100, 600)));

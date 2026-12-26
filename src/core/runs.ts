@@ -1,6 +1,6 @@
 /** The cables a takeoff needs: each device's back to its outstation on its own, in a chain or a ring or a few to a radial, or to the nearest of another type, by the containment drawn. */
 import { Network, pairUp, shareOut } from "./containment";
-import { type CableRule, type DeviceType, type Item, type Project, type Pt, type LoopKind, type Sheet, adopted, shareOf, typeOf } from "./model";
+import { type CableRule, type DeviceType, type Item, type Project, type Pt, type LoopKind, type Sheet, adopted, areaAt, shareOf, typeOf } from "./model";
 
 export interface Run {
   /** Its rule and its device, or a run drawn by hand. */
@@ -26,7 +26,12 @@ export interface Run {
   loop?: string;
   loopId?: string;
   as?: LoopKind;
-  /** The last of a ring, back to where it started. */
+  /** Of a daisy chain whose far end comes back to the outstation. */
+  home?: boolean;
+  /** The area drawn that its loop is for, and whether the cable's limit made more loops than were asked. */
+  area?: string;
+  more?: boolean;
+  /** The last of a ring, or of a chain that comes home, back to where it started. */
   back?: boolean;
   /** Metres along the sheet; unset while the sheet has no scale. */
   routeM?: number;
@@ -128,7 +133,7 @@ function work(p: Project): Worked {
     cableId: string;
     qty: number;
     direct?: boolean;
-    loop?: { id: string; name: string; as: LoopKind };
+    loop?: { id: string; name: string; as: LoopKind; home?: boolean; area?: string; more?: boolean };
     /** What a shared radial goes on in, past the first. */
     link?: string;
     back?: boolean;
@@ -146,10 +151,10 @@ function work(p: Project): Worked {
     const qty = Math.max(1, leg.qty || 1);
     runs.push({
       key, sheetId: to.sheetId, cableId: leg.cableId, ruleId: leg.ruleId, ...(leg.back ? { back: true } : { itemId: to.id }), fromId: from.id, toId: to.id, from: from.tag, to: to.tag, pts, drawn, ...(way ? { on: way.on } : {}), ...(onM === undefined ? {} : { onM }),
-      ...(leg.loop ? { loop: leg.loop.name, loopId: leg.loop.id, as: leg.loop.as } : {}), ...(routeM === undefined ? {} : { routeM, totalM: (routeM + allowanceM) * qty }), allowanceM, qty,
+      ...(leg.loop ? { loop: leg.loop.name, loopId: leg.loop.id, as: leg.loop.as, ...(leg.loop.home ? { home: true } : {}), ...(leg.loop.area ? { area: leg.loop.area } : {}), ...(leg.loop.more ? { more: true } : {}) } : {}), ...(routeM === undefined ? {} : { routeM, totalM: (routeM + allowanceM) * qty }), allowanceM, qty,
     });
   };
-  /** In and out of each in turn, and for a ring home again. */
+  /** In and out of each in turn, and for a ring, or a chain that ends at home, back again. */
   const round = (at: Item, order: { item: Item; leg: Leg; allowance: number }[], extraM: number) => {
     let from = at;
     order.forEach(({ item, leg, allowance }, i) => {
@@ -157,7 +162,7 @@ function work(p: Project): Worked {
       from = item;
     });
     const last = order.at(-1)!;
-    if (last.leg.loop!.as === "ring") add({ ...last.leg, back: true }, last.item, at, last.allowance + extraM);
+    if (last.leg.loop!.as === "ring" || last.leg.loop!.home) add({ ...last.leg, back: true }, last.item, at, last.allowance + extraM);
   };
   const far = (sheetId: string, direct: boolean) => {
     const n = direct ? undefined : net(sheetId);
@@ -175,12 +180,13 @@ function work(p: Project): Worked {
       problems.push({ itemId: on[0]!.id, text: `${l.name}: no outstation or riser on its sheet to start from` });
       continue;
     }
-    const leg: Leg = { ruleId: l.id, cableId: l.cableId, qty: l.qty, loop: { id: l.id, name: l.name, as: l.as }, ...(l.as === "shared" && l.linkCableId ? { link: l.linkCableId } : {}) };
-    const [order] = shareOut(home.at, on, 1, far(home.at.sheetId, false), l.as === "ring");
+    const back = l.as === "chain" && !!l.home;
+    const leg: Leg = { ruleId: l.id, cableId: l.cableId, qty: l.qty, loop: { id: l.id, name: l.name, as: l.as, ...(back ? { home: true } : {}) }, ...(l.as === "shared" && l.linkCableId ? { link: l.linkCableId } : {}) };
+    const [order] = shareOut(home.at, on, 1, far(home.at.sheetId, false), l.as === "ring" || back);
     round(home.at, order!.map((item) => ({ item, leg, allowance: l.allowance || 0 })), home.extraM);
   }
 
-  const shared = new Map<string, { at: Item; extraM: number; cableId: string; as: LoopKind; on: { item: Item; rule: CableRule }[] }>();
+  const shared = new Map<string, { at: Item; extraM: number; cableId: string; as: LoopKind; home: boolean; on: { item: Item; rule: CableRule }[] }>();
   for (const item of R.all) {
     const type: DeviceType = R.types.get(item.typeId)!;
     for (const rule of type.cables) {
@@ -208,8 +214,9 @@ function work(p: Project): Worked {
     }
   }
   function put(at: Item, extraM: number, item: Item, rule: CableRule) {
-    const k = `${at.id}:${rule.cableId}:${rule.to}${rule.to === "shared" ? `:${shareOf(rule, p.cables.find((c) => c.id === rule.cableId))}` : ""}`;
-    const b = shared.get(k) ?? { at, extraM, cableId: rule.cableId, as: rule.to === "bus" ? "chain" as const : (rule.to as LoopKind), on: [] };
+    const home = rule.to === "bus" && !!rule.home;
+    const k = `${at.id}:${rule.cableId}:${rule.to}${home ? ":home" : ""}${rule.to === "shared" ? `:${shareOf(rule, p.cables.find((c) => c.id === rule.cableId))}` : ""}`;
+    const b = shared.get(k) ?? { at, extraM, cableId: rule.cableId, as: rule.to === "bus" ? "chain" as const : (rule.to as LoopKind), home, on: [] };
     b.on.push({ item, rule });
     shared.set(k, b);
   }
@@ -217,20 +224,32 @@ function work(p: Project): Worked {
   for (const [k, b] of shared) {
     const ruleOf = new Map(b.on.map((x) => [x.item.id, x.rule]));
     const most = p.cables.find((c) => c.id === b.cableId)?.busMax || Infinity;
-    const n = Math.max(...b.on.map((x) => x.rule.loops || 1), Math.ceil(b.on.length / most));
-    const [items, cost] = [b.on.map((x) => x.item), far(b.at.sheetId, b.on.some((x) => !!x.rule.direct))];
+    const cost = far(b.at.sheetId, b.on.some((x) => !!x.rule.direct));
     const kind = { ring: "ring", chain: "chain", shared: "radial" }[b.as];
-    const sets = b.as === "shared" ? pairUp(b.at, items, shareOf(b.on[0]!.rule, p.cables.find((c) => c.id === b.cableId)), cost) : shareOut(b.at, items, n, cost, b.as === "ring");
-    sets.forEach((order, i) => {
-      let no = 1;
-      while (names.has(`${b.at.tag} ${kind} ${no}`)) no++;
-      const name = `${b.at.tag} ${kind} ${no}`;
-      names.add(name);
-      round(b.at, order.map((item) => {
-        const rule = ruleOf.get(item.id)!;
-        return { item, allowance: rule.allowance ?? 0, leg: { ruleId: rule.id, cableId: rule.cableId, qty: rule.qty, ...(rule.direct ? { direct: true } : {}), loop: { id: `${k}:${i + 1}`, name, as: b.as }, ...(b.as === "shared" && rule.linkCableId ? { link: rule.linkCableId } : {}) } };
-      }), b.extraM);
-    });
+    // The areas drawn split them: an area's devices have their own, more only where the cable takes no more on one. Those
+    // in no area are shared out between as many as were asked for.
+    const sheet = sheets.get(b.at.sheetId);
+    const parts = new Map<string, { item: Item; rule: CableRule }[]>();
+    for (const x of b.on) {
+      const a = areaAt(sheet, x.item);
+      parts.set(a, [...(parts.get(a) ?? []), x]);
+    }
+    for (const [area, on] of [...parts].sort(([a], [b]) => a.localeCompare(b, "en", { numeric: true }))) {
+      const items = on.map((x) => x.item);
+      const asked = area ? 1 : Math.max(...on.map((x) => x.rule.loops || 1));
+      const n = Math.max(asked, Math.ceil(on.length / most));
+      const sets = b.as === "shared" ? pairUp(b.at, items, shareOf(on[0]!.rule, p.cables.find((c) => c.id === b.cableId)), cost) : shareOut(b.at, items, n, cost, b.as === "ring" || b.home);
+      sets.forEach((order, i) => {
+        let name = area ? `${b.at.tag} ${area} ${kind}${sets.length > 1 ? ` ${i + 1}` : ""}` : "";
+        for (let no = area ? 2 : 1; !name || names.has(name); no++) name = area ? `${b.at.tag} ${area} ${kind} ${no}` : `${b.at.tag} ${kind} ${no}`;
+        names.add(name);
+        const loop = { id: area ? `${k}:${area}:${i + 1}` : `${k}:${i + 1}`, name, as: b.as, ...(b.home ? { home: true } : {}), ...(area ? { area } : {}), ...(n > asked && b.as !== "shared" ? { more: true } : {}) };
+        round(b.at, order.map((item) => {
+          const rule = ruleOf.get(item.id)!;
+          return { item, allowance: rule.allowance ?? 0, leg: { ruleId: rule.id, cableId: rule.cableId, qty: rule.qty, ...(rule.direct ? { direct: true } : {}), loop, ...(b.as === "shared" && rule.linkCableId ? { link: rule.linkCableId } : {}) } };
+        }), b.extraM);
+      });
+    }
   }
   for (const f of p.runs) {
     const routeM = metres(f.pts, sheets.get(f.sheetId));
@@ -289,6 +308,12 @@ export interface LoopTotal {
   sheetId: string;
   cableId: string;
   as: LoopKind;
+  /** A chain that comes back to the outstation. */
+  home?: boolean;
+  /** The area drawn that it's for. */
+  area?: string;
+  /** One of more than were asked for, made because the cable takes no more devices on one. */
+  more?: boolean;
   from: string;
   units: number;
   allowanceM: number;
@@ -299,7 +324,7 @@ export function loopTotals(runs: Run[]): LoopTotal[] {
   const out = new Map<string, LoopTotal>();
   for (const r of runs) {
     if (!r.loopId) continue;
-    const l = out.get(r.loopId) ?? { loopId: r.loopId, name: r.loop!, sheetId: r.sheetId, cableId: r.cableId, as: r.as!, from: r.from, units: 0, allowanceM: 0, totalM: 0 };
+    const l = out.get(r.loopId) ?? { loopId: r.loopId, name: r.loop!, sheetId: r.sheetId, cableId: r.cableId, as: r.as!, ...(r.home ? { home: true } : {}), ...(r.area ? { area: r.area } : {}), ...(r.more ? { more: true } : {}), from: r.from, units: 0, allowanceM: 0, totalM: 0 };
     if (!r.back) l.units++;
     l.allowanceM += r.allowanceM * r.qty;
     if (r.totalM === undefined || l.totalM === undefined) delete l.totalM;

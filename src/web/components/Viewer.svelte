@@ -2,7 +2,7 @@
   import { corrected } from "../../core/tags";
   /** The sheet, drawn by pdf.js, with the takeoff over it. */
   import type { Editor } from "../editor.svelte";
-  import { type Item, type Pt, type Rect, type Route, type Sheet, newId, rectOf } from "../../core/model";
+  import { type Item, type Pt, type Rect, type Route, type Sheet, newId, rectOf, within } from "../../core/model";
   import { nearestOn } from "../../core/containment";
   import { type Run, lengthOf } from "../../core/runs";
   import { untrack } from "svelte";
@@ -35,6 +35,36 @@
   const items = $derived(p.items.filter((i) => i.sheetId === sheet.id && i.status !== "rejected" && !e.hidden.includes(i.typeId)));
   const picked = $derived(new Set(e.picked));
   const runs = $derived(e.runs.runs.filter((r) => r.sheetId === sheet.id && !e.hidden.includes(r.cableId)));
+  // Cables that go the same way are drawn a little apart, each its own line; and each ring or chain of a cable has a shade
+  // and a dash of its own, so one is told from the next.
+  // Spread about the middle over the cables on this sheet, so one on its own is drawn where it goes.
+  const apart = $derived.by(() => {
+    const here = new Set(runs.map((r) => r.cableId));
+    const ids = p.cables.map((c) => c.id).filter((id) => here.has(id));
+    const k = Math.min(ids.length, 5);
+    return new Map(ids.map((id, i) => [id, (i % 5) - (k - 1) / 2]));
+  });
+  const loopNo = $derived.by(() => {
+    const m = new Map<string, number>();
+    const per = new Map<string, number>();
+    for (const r of runs)
+      if (r.loopId && !m.has(r.loopId)) {
+        const n = per.get(r.cableId) ?? 0;
+        m.set(r.loopId, n);
+        per.set(r.cableId, n + 1);
+      }
+    return m;
+  });
+  const DASHES = ["", "9 4", "2 3", "12 3 2 3", "5 5"];
+  const shade = (hex: string, n: number): string => {
+    if (!n || !/^#[0-9a-f]{6}$/i.test(hex)) return hex;
+    const by = [0, 0.45, -0.35, 0.7, -0.55][n % 5]!;
+    const ch = (i: number) => {
+      const v = parseInt(hex.slice(i, i + 2), 16);
+      return Math.round(by > 0 ? v + (255 - v) * by : v * (1 + by)).toString(16).padStart(2, "0");
+    };
+    return `#${ch(1)}${ch(3)}${ch(5)}`;
+  };
   const run = $derived(runs.find((r) => r.key === e.runKey));
   const routes = $derived(p.routes.filter((r) => r.sheetId === sheet.id && !e.hidden.includes(r.kindId)));
   const route = $derived(routes.find((r) => r.id === e.routeId));
@@ -225,7 +255,7 @@
     const line = others.flatMap((r) => r.pts.slice(1).map((b, i) => nearestOn(s, r.pts[i]!, b).at)).reduce<{ at: Pt; d: number } | undefined>((m, v) => { const d = Math.hypot(v.x - s.x, v.y - s.y); return d < near && d < (m?.d ?? Infinity) ? { at: v, d } : m; }, undefined);
     return line ? line.at : s;
   }
-  const inBand = $derived(e.tool === "example" || e.tool === "exclude");
+  const inBand = $derived(e.tool === "example" || e.tool === "exclude" || e.tool === "area");
 
   function down(ev: PointerEvent) {
     const at = local(ev);
@@ -324,8 +354,16 @@
     if (d.kind !== "band" || !b || b.w * view.k < 4 || b.h * view.k < 4) return;
     if (e.tool === "example") onexample(b);
     else if (e.tool === "exclude") e.editSheet(sheet.id, (s) => s.exclude.push(b));
+    else if (e.tool === "area") {
+      let n = (sheet.areas?.length ?? 0) + 1;
+      while (sheet.areas?.some((a) => a.name === `Area ${n}`)) n++;
+      e.editSheet(sheet.id, (s) => (s.areas ??= []).push({ id: newId(), name: `Area ${n}`, box: b }));
+      e.pick({ sheet: sheet.id });
+      onprops();
+      say(`Area ${n} drawn: name it in the sheet's properties. Its devices get rings and chains of their own`);
+    }
     else e.picked = items.filter((i) => (!e.typeId || i.typeId === e.typeId) && i.x >= b.x && i.x <= b.x + b.w && i.y >= b.y && i.y <= b.y + b.h).map((i) => i.id);
-    if (e.tool === "exclude") e.tool = "select";
+    if (e.tool === "exclude" || e.tool === "area") e.tool = "select";
   }
   export function finish() {
     const pts = line.filter((q, i) => !i || Math.hypot(q.x - line[i - 1]!.x, q.y - line[i - 1]!.y) * view.k > 2);
@@ -421,6 +459,7 @@
     }
     const here = e.type;
     const at = toSheet(local(ev));
+    const inside = (sheet.areas ?? []).filter((a) => within(a.box, at));
     show("", [
       { label: "Fit the sheet", sub: "F", run: fit },
       ...(here ? [{ label: `Place a ${here.name || here.code} here`, run: () => e.place(here.id, at.x, at.y) }] : []),
@@ -428,6 +467,8 @@
       { label: "Measure", sub: "M", run: () => (e.tool = "measure") },
       { label: "Draw containment", sub: "T", run: () => (e.tool = "tray") },
       { label: "Draw a run", sub: "L", run: () => (e.tool = "run") },
+      { label: "Draw an area, to split the cabling", run: () => (e.tool = "area") },
+      ...inside.map((a) => ({ label: `Remove the area ${a.name}`, danger: true, run: () => e.editSheet(sheet.id, (s) => (s.areas = s.areas!.filter((x) => x.id !== a.id))) })),
       { label: "Sheet properties", apart: true, run: () => { e.pick(); onprops(); } },
     ]);
   }
@@ -458,14 +499,22 @@
   <svg width={size.w} height={size.h}>
     <g transform="translate({view.x} {view.y}) scale({view.k})">
       {#each sheet.exclude as z, n (n)}<rect class="zone" x={z.x} y={z.y} width={z.w} height={z.h} />{/each}
+      {#each sheet.areas ?? [] as a (a.id)}
+        <rect class="area" x={a.box.x} y={a.box.y} width={a.box.w} height={a.box.h} />
+        <text class="aname" x={a.box.x + 6 * px} y={a.box.y + 16 * px} font-size={13 * px}>{a.name}</text>
+      {/each}
       {#each routes as r (r.id)}
         <path d={path(r.pts)} stroke={kinds.get(r.kindId)?.colour ?? "#5f6b76"} class="route" class:on={r.id === e.routeId} />
         <path d={path(r.pts)} class="hit wide" data-hit="route" data-id={r.id}><title>{r.name}, {kinds.get(r.kindId)?.name}</title></path>
       {/each}
       {#each runs as r (r.key)}
-        {@const c = cables.get(r.cableId)?.colour ?? "#555"}
-        <path d={path(r.pts)} stroke={c} class="run" class:on={r.key === e.runKey} class:with={!!run?.loopId && r.loopId === run.loopId} />
-        <path d={path(r.pts)} class="hit" data-hit="run" data-id={r.key} />
+        {@const n = r.loopId ? (loopNo.get(r.loopId) ?? 0) : 0}
+        {@const c = shade(cables.get(r.cableId)?.colour ?? "#555555", n)}
+        {@const o = (apart.get(r.cableId) ?? 0) * 2.5 * px}
+        <g transform="translate({o} {o})">
+          <path d={path(r.pts)} stroke={c} stroke-dasharray={DASHES[n % DASHES.length] || undefined} class="run" class:on={r.key === e.runKey} class:with={!!run?.loopId && r.loopId === run.loopId} />
+          <path d={path(r.pts)} class="hit" data-hit="run" data-id={r.key}>{#if r.loop}<title>{r.loop}</title>{/if}</path>
+        </g>
       {/each}
       {#each items as i (i.id)}
         {@const t = types.get(i.typeId)!}
@@ -522,6 +571,9 @@
   svg * { vector-effect: non-scaling-stroke; }
   .loading { position: absolute; left: 50%; top: 45%; transform: translateX(-50%); color: var(--text-2); }
   .zone { fill: #808a94; fill-opacity: 0.16; stroke: #808a94; stroke-dasharray: 6 4; pointer-events: none; }
+  /* Areas are the estimator's own marking, in a highlighter yellow that no cable or device has. */
+  .area { fill: #fcc419; fill-opacity: 0.05; stroke: #e8a200; stroke-width: 2; stroke-dasharray: 14 6; pointer-events: none; }
+  .aname { fill: #8a5a00; font-weight: 700; paint-order: stroke; stroke: #fff; stroke-width: 4px; pointer-events: none; }
   .route { fill: none; stroke-width: 9; opacity: 0.38; pointer-events: none; stroke-linejoin: round; }
   .route.on { opacity: 0.75; }
   .hit.wide { stroke-width: 14; }

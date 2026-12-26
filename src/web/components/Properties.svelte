@@ -2,7 +2,7 @@
   /** What's picked, as a property grid: items, a run, a length of containment, a type, a line of the estimate, a sheet or the project. */
   import { type Editor, cableFrom } from "../editor.svelte";
   import { corrected, freeTags, printedOf, retype } from "../../core/tags";
-  import { type CableRule, type DeviceType, LOOPS, type LoopKind, type Price, type Project, byTag, coresOf, newId, ratioOf, shareOf, sheetName, shortScale as short } from "../../core/model";
+  import { type CableRule, type DeviceType, type LoopKind, loopWord, type Price, type Project, byTag, coresOf, within, newId, ratioOf, shareOf, sheetName, shortScale as short } from "../../core/model";
   import { bySheet, estimate } from "../../core/estimate";
   import { CABLES, presetPoints, presetsFor } from "../../core/presets";
   import { loopTotals, resolver } from "../../core/runs";
@@ -173,7 +173,7 @@
   /** The chain, ring or shared radial a run is one length of: one Riser made from its devices' type, or one picked by hand. */
   function loopRows(): PropRow[] {
     const r = run!;
-    const cat = LOOPS[r.as!];
+    const cat = loopWord(r.as!, r.home);
     const t = loopTotals(e.runs.runs).find((l) => l.loopId === r.loopId)!;
     const own = p.loops.find((l) => l.id === r.loopId);
     const ids = e.runs.runs.filter((x) => x.loopId === r.loopId && x.itemId).map((x) => x.itemId!);
@@ -186,7 +186,7 @@
         ? [
             { key: "lname", cat, label: "Name", kind: "text", value: own.name, set: (v) => set((l) => (l.name = v || l.name)) },
             { key: "lcable", cat, label: "Cable", kind: "select", value: own.cableId, options: cableOptions, ...anyCable, set: (v) => { e.edit((p) => (p.loops.find((l) => l.id === own.id)!.cableId = cableFrom(p, v))); keep(own.id); } },
-            { key: "lring", cat, label: "Runs as", kind: "choices", value: own.as, options: Object.entries(LOOPS).map(([v, label]) => ({ v, label })), set: (v) => set((l) => (l.as = v as LoopKind)) },
+            { key: "lring", cat, label: "Runs as", kind: "choices", value: own.as === "chain" && own.home ? "home" : own.as, options: [{ v: "ring", label: "Ring" }, { v: "chain", label: "Daisy chain" }, { v: "home", label: "Chain, back home", title: "A daisy chain whose far end comes back to the outstation, for its termination there, as RS-485 is wired" }, { v: "shared", label: "Shared radial" }], set: (v) => set((l) => { l.as = v === "home" ? "chain" : (v as LoopKind); if (v === "home") l.home = true; else delete l.home; }) },
             ...(own.as === "shared" ? [linkRow("llink", cat, own.linkCableId, (v) => { e.edit((p) => link(p, p.loops.find((l) => l.id === own.id)!, v)); keep(own.id); })] : []),
             { key: "lallow", cat, label: "Allowance", kind: "number", unit: "m each length", value: own.allowance, set: (v) => set((l) => (l.allowance = v ?? 0)), why: "Added between each device and the next, and on the way home, for drops and tails." },
           ] satisfies PropRow[]
@@ -199,7 +199,7 @@
           ? { label: `Undo this ${{ ring: "ring", chain: "chain", shared: "radial" }[r.as!]}`, danger: true, title: "Its devices go back to their type's own cable", run: () => { e.edit((p) => (p.loops = p.loops.filter((l) => l.id !== own.id))); e.runKey = ""; } }
           : { label: "Fix what's on it", title: "Keep these devices together, to change by hand", run: () => {
               const id = newId();
-              e.edit((p) => p.loops.push({ id, name: t.name, cableId: t.cableId, itemIds: ids, as: r.as!, ...(rule?.linkCableId ? { linkCableId: rule.linkCableId } : {}), allowance: rule?.allowance ?? 0, qty: r.qty }));
+              e.edit((p) => p.loops.push({ id, name: t.name, cableId: t.cableId, itemIds: ids, as: r.as!, ...(r.home ? { home: true } : {}), ...(rule?.linkCableId ? { linkCableId: rule.linkCableId } : {}), allowance: rule?.allowance ?? 0, qty: r.qty }));
               keep(id);
             } },
       ] },
@@ -230,6 +230,40 @@
       { key: `${c.id}-share`, cat, label: "Devices on each", kind: "number", min: 1, hint: String(shareOf({ ...c, share: undefined }, cable)), value: c.share, set: (v) => at((c) => { if (v) c.share = Math.round(v); else delete c.share; }), why: "Left empty, as many as the cable has cores for. Near ones are put together; to choose, pick them on the drawing and share one radial." },
       { key: `${c.id}-cores`, cat, label: "Cores each", kind: "number", min: 1, value: c.cores ?? 2, set: (v) => at((c) => (c.cores = Math.max(1, Math.round(v ?? 2)))), why: `${cable?.name ?? "The cable"}: ${coresOf(cable?.name) ?? "its name doesn't say how many"} cores.` },
       linkRow(`${c.id}-link`, cat, c.linkCableId, setLink),
+    ];
+  }
+
+  /** How a rule runs: from the list's value, and the allowance with it while it's still the other's usual one. */
+  const loopy = (to: CableRule["to"]) => to === "bus" || to === "ring" || to === "shared";
+  function runAs(c: CableRule, v: string) {
+    const was = c.to;
+    if (v.startsWith("n:")) {
+      c.to = "nearest";
+      c.targetTypeId = v.slice(2);
+    } else {
+      c.to = v === "home" ? "bus" : (v as "panel" | "bus" | "ring" | "shared");
+      delete c.targetTypeId;
+    }
+    if (v === "home") c.home = true;
+    else delete c.home;
+    // 3 m each for a run of its own, 1 m between one device and the next on a loop: the usual, until it's set by hand.
+    if (!loopy(was) && loopy(c.to) && c.allowance === 3) c.allowance = 1;
+    else if (loopy(was) && !loopy(c.to) && c.allowance === 1) c.allowance = 3;
+  }
+  /** What a rule's chains, rings or radials came to, and why there are more than were asked for. */
+  function madeRows(c: CableRule, cat: string): PropRow[] {
+    const made = loopTotals(e.runs.runs.filter((r) => r.ruleId === c.id));
+    if (!made.length) return [];
+    const word = c.to === "ring" ? "ring" : c.to === "bus" ? "chain" : "radial";
+    const cable = p.cables.find((x) => x.id === c.cableId);
+    const areas = [...new Set(made.flatMap((l) => l.area ?? []))].sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
+    const more = made.some((l) => l.more);
+    const split = areas.length ? `Split by the areas drawn: ${areas.join(", ")}.` : "";
+    const over = more ? `More ${word}s than asked: ${cable?.name ?? "this cable"} takes ${cable?.busMax} devices on each.` : "";
+    return [
+      { key: `${c.id}-made`, cat, label: "Worked out", kind: "read", value: `${made.length} ${word}${made.length === 1 ? "" : "s"}: ${made.map((l) => l.units).join(" + ")} devices`, warn: more, info: [split, over, ...made.map((l) => `${l.name}: ${l.units}${l.more ? ", more than asked" : ""}`)].filter(Boolean).join("\n") },
+      ...(split ? [{ key: `${c.id}-split`, cat, kind: "note", tone: "plain", value: split } satisfies PropRow] : []),
+      ...(over ? [{ key: `${c.id}-over`, cat, kind: "note", tone: "warn", value: over } satisfies PropRow] : []),
     ];
   }
 
@@ -285,10 +319,16 @@
         const cat = `Cable ${i + 1}`;
         const at = (f: (c: DeviceType["cables"][number]) => void) => set((t) => f(t.cables.find((x) => x.id === c.id)!));
         rows.push(
-          { key: `${c.id}-cable`, cat, label: "Cable", kind: "select", value: c.cableId, options: cableOptions, ...anyCable, set: (v) => e.edit((p) => (p.types.find((x) => x.id === t.id)!.cables.find((x) => x.id === c.id)!.cableId = cableFrom(p, v))) },
-          { key: `${c.id}-to`, cat, label: "Runs as", kind: "select", value: c.to === "nearest" ? `n:${c.targetTypeId}` : c.to, options: [{ v: "panel", label: "Separate runs" }, { v: "bus", label: "Daisy chain" }, { v: "ring", label: "Ring" }, { v: "shared", label: "Shared radials" }, ...others.map((o) => ({ v: `n:${o.id}`, label: `To the nearest ${o.name || o.code}` }))], set: (v) => at((c) => { if (v.startsWith("n:")) { c.to = "nearest"; c.targetTypeId = v.slice(2); } else { c.to = v as "panel" | "bus" | "ring" | "shared"; delete c.targetTypeId; } }), why: "Separate runs, chains and rings all start at the outstation. A chain goes in and out of each device and ends at the last; a ring comes back. A shared radial runs to the first of a pair, say, with a link on to the next, each on cores of its own." },
+          { key: `${c.id}-cable`, cat, label: "Cable", kind: "select", value: c.cableId, options: cableOptions, ...anyCable, set: (v) => e.edit((p) => {
+            const rule = p.types.find((x) => x.id === t.id)!.cables.find((x) => x.id === c.id)!;
+            rule.cableId = cableFrom(p, v);
+            // A bus cable run on its own to each is never what's meant: as RS-485 is wired, a chain with its end back home.
+            if (rule.to === "panel" && p.cables.find((x) => x.id === rule.cableId)?.busMax) runAs(rule, "home");
+          }) },
+          { key: `${c.id}-to`, cat, label: "Runs as", kind: "select", value: c.to === "nearest" ? `n:${c.targetTypeId}` : c.to === "bus" && c.home ? "home" : c.to, options: [{ v: "panel", label: "Separate runs" }, { v: "bus", label: "Daisy chain" }, { v: "home", label: "Daisy chain, back to the outstation" }, { v: "ring", label: "Ring" }, { v: "shared", label: "Shared radials" }, ...others.map((o) => ({ v: `n:${o.id}`, label: `To the nearest ${o.name || o.code}` }))], set: (v) => at((c) => runAs(c, v)), why: "Separate runs, chains and rings all start at the outstation. A chain goes in and out of each device and ends at the last, or comes back to the outstation for its termination there, as RS-485 is wired; a ring comes back. A shared radial runs to the first of a pair, say, with a link on to the next, each on cores of its own." },
           ...(c.to === "shared" ? sharedRows(c, cat, at, (v) => e.edit((p) => link(p, p.types.find((x) => x.id === t.id)!.cables.find((x) => x.id === c.id)!, v))) : []),
-          ...(c.to === "bus" || c.to === "ring" ? [{ key: `${c.id}-loops`, cat, label: c.to === "ring" ? "Rings" : "Chains", kind: "number", unit: "at each outstation", min: 1, value: c.loops ?? 1, set: (v) => at((c) => { if (v && v > 1) c.loops = Math.round(v); else delete c.loops; }), why: "Its devices are shared between them, near ones together. To choose what's on one yourself, pick devices on the drawing and ring them." } satisfies PropRow] : []),
+          ...(c.to === "bus" || c.to === "ring" ? [{ key: `${c.id}-loops`, cat, label: c.to === "ring" ? "Rings" : "Chains", kind: "number", unit: "at each outstation", min: 1, value: c.loops ?? 1, set: (v) => at((c) => { if (v && v > 1) c.loops = Math.round(v); else delete c.loops; }), why: "Its devices are shared between them, near ones together. Where areas are drawn on a sheet, each area has its own instead, so the split is yours. To choose what's on one by hand, pick devices on the drawing and ring them." } satisfies PropRow] : []),
+          ...(c.to === "bus" || c.to === "ring" || c.to === "shared" ? madeRows(c, cat) : []),
           { key: `${c.id}-by`, cat, label: "By", kind: "choices", value: c.direct ? "direct" : "tray", options: [{ v: "tray", label: "Containment", title: "Along the containment, where it's drawn" }, { v: "direct", label: "Straight", title: "Straight across, square to the building" }], set: (v) => at((c) => { if (v === "direct") c.direct = true; else delete c.direct; }), why: "Along the containment, a cable takes the shortest way on to it, along it and off by the outstation." },
           { key: `${c.id}-allow`, cat, label: "Allowance", kind: "number", unit: c.to !== "panel" && c.to !== "nearest" ? "m each length" : "m each", value: c.allowance, set: (v) => at((c) => (c.allowance = v ?? 0)), why: "Added to every run for drops, rises and tails; on a chain, a ring or a shared radial, to each length between two devices." },
           { key: `${c.id}-qty`, cat, label: "Side by side", kind: "number", unit: "cables", min: 1, value: c.qty, set: (v) => at((c) => (c.qty = Math.max(1, Math.round(v ?? 1)))) },
@@ -306,7 +346,10 @@
 
   function sheetRows(): PropRow[] {
     const s = e.sheet!;
-    catActs["Left out of the search"] = { label: e.tool === "exclude" ? "Drawing an area…" : "+ Area", title: "Draw a box round what the search should leave out", run: () => { e.tab = "takeoff"; e.tool = e.tool === "exclude" ? "select" : "exclude"; } };
+    const areas = s.areas ?? [];
+    const acat = "Areas, to split the cabling";
+    catActs[acat] = { label: e.tool === "area" ? "Drawing one…" : "+ Area", title: "Draw a box round a part of the sheet, North say: the devices in it get rings and chains of their own", run: () => { if (e.tab !== "runs") e.tab = "takeoff"; e.tool = e.tool === "area" ? "select" : "area"; } };
+    catActs["Left out of the search"] = { label: e.tool === "exclude" ? "Drawing a box…" : "+ Leave out", title: "Draw a box round what the search should leave out", run: () => { e.tab = "takeoff"; e.tool = e.tool === "exclude" ? "select" : "exclude"; } };
     const set = (f: (x: typeof s) => void) => e.editSheet(s.id, f);
     const stated = Number(/1:(\d+)/.exec(s.statedScale ?? "")?.[1]) || undefined;
     // Measured on this PDF against what the title block says: far apart, one of them is wrong.
@@ -330,8 +373,18 @@
         ...(stated && s.scale?.ratio !== stated ? [{ label: `Use 1:${stated}`, run: () => set((s) => (s.scale = { mmPerPt: (stated * 25.4) / 72, source: "stated" as const, ratio: stated })) }] : []),
         ...(s.scale ? [{ label: "Clear", run: () => set((s) => delete s.scale) }] : []),
       ] },
+      { key: "areas", cat: acat, kind: "note", tone: "plain", value: areas.length ? "Each area's devices have rings and chains of their own, more only where a cable takes no more on one. Boxes with the same name are one area." : "None yet. Draw one round each part, such as North and South, and the devices in each get rings and chains of their own." },
+      ...areas.map((a, i): PropRow => {
+        const n = p.items.filter((x) => x.sheetId === s.id && x.status === "adopted" && p.types.find((t) => t.id === x.typeId)?.kind === "device" && within(a.box, x)).length;
+        return {
+          key: `area-${a.id}`, cat: acat, label: `Area ${i + 1}`, kind: "text", value: a.name, list: [...new Set(areas.map((x) => x.name))].filter((x) => x !== a.name), info: `${n} ${n === 1 ? "device" : "devices"} in it`,
+          set: (v) => v && set((s) => (s.areas!.find((x) => x.id === a.id)!.name = v)),
+          after: { label: "Remove", danger: true, run: () => set((s) => (s.areas = s.areas!.filter((x) => x.id !== a.id))) },
+          why: "Named as the site names it. Give two boxes the same name to make one area of a part that isn't square.",
+        };
+      }),
       { key: "out", cat: "Left out of the search", kind: "note", tone: "plain", value: "The title block and legend, so their symbols aren't counted." },
-      ...s.exclude.map((z, i): PropRow => ({ key: `z${i}`, cat: "Left out of the search", kind: "acts", acts: [{ label: `Remove area ${i + 1}, ${Math.round((z.w / s.w) * 100)}% × ${Math.round((z.h / s.h) * 100)}%`, run: () => set((s) => s.exclude.splice(i, 1)) }] })),
+      ...s.exclude.map((z, i): PropRow => ({ key: `z${i}`, cat: "Left out of the search", kind: "acts", acts: [{ label: `Remove box ${i + 1}, ${Math.round((z.w / s.w) * 100)}% × ${Math.round((z.h / s.h) * 100)}%`, run: () => set((s) => s.exclude.splice(i, 1)) }] })),
     ];
   }
 

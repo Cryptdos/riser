@@ -12,5 +12,6 @@ export const TOOLS: { tool: Tool; name: string; key: string; icon: IconName; key
 export const KEYS: Record<string, [string, [string, string][]]> = {
   example: ["Example symbol", [["Drag", "a tight box round one, without its tag"], ["Esc", "stop"]]],
   exclude: ["Leave out", [["Drag", "a box round what to leave out"], ["Esc", "stop"]]],
+  area: ["Area", [["Drag", "a box round a part of the sheet, North say"], ["Esc", "stop"]]],
   place: ["Place by hand", [["Click", "where each one goes"], ["Esc", "stop"]]],
 };

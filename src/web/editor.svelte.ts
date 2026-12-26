@@ -13,7 +13,7 @@ import { search } from "./detect";
 import { drawingPages } from "./pages";
 import { say } from "./ui.svelte";
 
-export type Tool = "select" | "example" | "exclude" | "place" | "scale" | "measure" | "run" | "tray";
+export type Tool = "select" | "example" | "exclude" | "area" | "place" | "scale" | "measure" | "run" | "tray";
 /** The workbenches. */
 export type Tab = "drawings" | "takeoff" | "runs" | "points" | "estimate" | "bid";
 
@@ -450,9 +450,12 @@ export class Editor {
     if (!items.length) return say("Pick devices that have been adopted", "error");
     // The cable their type already loops, or its power cable; it can be changed on the loop.
     const rules = [...new Set(items.map((i) => i.typeId))].flatMap((id) => p.types.find((t) => t.id === id)!.cables);
-    const rule = as === "shared" ? (rules.find((c) => c.to === "shared") ?? rules.find((c) => c.to === "panel")) : rules.find((c) => c.to === "ring") ?? rules.find((c) => c.to === "bus") ?? rules.find((c) => p.cables.find((x) => x.id === c.cableId)?.name.startsWith("YY"));
+    const [pref, alt] = as === "chain" ? (["bus", "ring"] as const) : (["ring", "bus"] as const);
+    const rule = as === "shared" ? (rules.find((c) => c.to === "shared") ?? rules.find((c) => c.to === "panel")) : rules.find((c) => c.to === pref) ?? rules.find((c) => c.to === alt) ?? rules.find((c) => p.cables.find((x) => x.id === c.cableId)?.name.startsWith("YY"));
     const cableId = rule?.cableId ?? (p.cables.find((c) => c.name.startsWith("YY")) ?? p.cables[0])?.id;
     if (!cableId) return say("There's no cable in this project yet", "error");
+    // A bus cable's chain comes back to the outstation, as RS-485 is wired, unless its type says otherwise.
+    const home = as === "chain" && (rule ? rule.to === "bus" && !!rule.home : !!p.cables.find((c) => c.id === cableId)?.busMax);
     const made: Loop[] = [];
     this.edit((p) => {
       const on = new Set(items.map((i) => i.id));
@@ -461,7 +464,7 @@ export class Editor {
         const word = { ring: "Ring", chain: "Chain", shared: "Radial" }[as];
         let n = 1;
         while (p.loops.some((l) => l.name === `${word} ${n}`)) n++;
-        const l: Loop = { id: newId(), name: `${word} ${n}`, cableId, itemIds: items.filter((i) => i.sheetId === sheetId).map((i) => i.id), as, ...(as === "shared" && rule?.linkCableId ? { linkCableId: rule.linkCableId } : {}), allowance: rule?.allowance ?? 3, qty: rule?.qty ?? 1 };
+        const l: Loop = { id: newId(), name: `${word} ${n}`, cableId, itemIds: items.filter((i) => i.sheetId === sheetId).map((i) => i.id), as, ...(home ? { home: true } : {}), ...(as === "shared" && rule?.linkCableId ? { linkCableId: rule.linkCableId } : {}), allowance: rule?.allowance ?? 1, qty: rule?.qty ?? 1 };
         p.loops.push(l);
         made.push(l);
       }

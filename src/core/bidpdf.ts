@@ -1,6 +1,6 @@
 /** The bid pack: one PDF, ready to send, with the marked-up drawings kept as the vectors they came as. */
 import { type PDFFont, type PDFImage, type PDFPage, type RGB, LineCapStyle, PDFDocument, StandardFonts, concatTransformationMatrix, popGraphicsState, pushGraphicsState, rgb } from "pdf-lib";
-import { LOOPS, type Company, type DeviceType, type Item, type Project, type Rect, type Sheet, adopted, byTag, ratioOf, sheetName } from "./model";
+import { loopWord, type Company, type DeviceType, type Item, type Project, type Rect, type Sheet, adopted, byTag, ratioOf, sheetName } from "./model";
 import { cableTotals, computeRuns, containmentTotals, loopTotals, orderBySheet, pulls, routeLengths } from "./runs";
 import { corrected, untagged } from "./tags";
 import { pointRows, pointTotals } from "./points";
@@ -379,7 +379,7 @@ export async function bidPack(p: Project, co: Company, src: Sources, today = new
       k.heading("Rings, chains and shared radials", 104);
       k.table(
         [{ head: "Loop", w: 30 }, { head: "Cable", w: 38 }, { head: "Laid as", w: 16 }, { head: "Devices", w: 10, right: true }, { head: "Total (m)", w: 14, right: true }],
-        loops.map((l) => ({ cells: [l.name, p.cables.find((c) => c.id === l.cableId)?.name ?? "", LOOPS[l.as], String(l.units), m1(l.totalM)] })),
+        loops.map((l) => ({ cells: [l.name, p.cables.find((c) => c.id === l.cableId)?.name ?? "", loopWord(l.as, l.home), String(l.units), m1(l.totalM)] })),
       );
     }
     for (const c of cables) {
