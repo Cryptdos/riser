@@ -62,6 +62,8 @@ bun test tests
 bun run test:ui      # the whole interface in Chrome, on made-up drawings
 ```
 
+To publish a release, set the version in `package.json` and the notes in `docs/release.md`, then start *Publish a release* by hand from the Actions tab. Its dry run builds and tries the program on Windows and publishes nothing. Nothing runs by itself.
+
 `src/core` is the takeoff itself, with no browser or server in it. `src/server` keeps projects and serves the API. `src/web` is the Svelte interface.
 
 GPL-3.0.

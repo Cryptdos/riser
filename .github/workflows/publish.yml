@@ -1,0 +1,76 @@
+name: Publish a release
+
+# Started by hand only: nothing runs on a push or a pull request. It builds the
+# Windows program, tries it on Windows, and puts it on the releases page as
+# v<version in package.json>, with docs/release.md as its notes.
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build and try it only; publish nothing"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+      - name: Not published already
+        if: ${{ !inputs.dry_run }}
+        run: |
+          $v = (Get-Content package.json | ConvertFrom-Json).version
+          $have = gh api "repos/$env:GITHUB_REPOSITORY/releases" --jq '.[].tag_name'
+          if ($LASTEXITCODE) { exit 1 }
+          if ($have -contains "v$v") { Write-Host "::error::v$v is on the releases page already: move the version on in package.json"; exit 1 }
+      - run: bun run typecheck
+      - run: bun test tests
+      - run: bun run build:exe
+      - name: Its icon and version, as Windows reads them
+        run: |
+          $v = (Get-Content package.json | ConvertFrom-Json).version
+          $exe = (Resolve-Path dist/riser.exe).Path
+          $info = (Get-Item $exe).VersionInfo
+          Write-Host "$($info.ProductName) $($info.FileVersion)"
+          if (-not "$($info.FileVersion)".StartsWith($v)) { throw "The exe says $($info.FileVersion), not $v" }
+          Add-Type -AssemblyName System.Drawing
+          New-Item -ItemType Directory -Force shots | Out-Null
+          [System.Drawing.Icon]::ExtractAssociatedIcon($exe).ToBitmap().Save("$PWD/shots/icon.png")
+      - name: The whole interface, on the program itself
+        run: bun tests/ui.ts
+        env:
+          RISER: dist/riser.exe
+          CHROME: C:\Program Files\Google\Chrome\Application\chrome.exe
+          SHOTS: shots
+      - name: Zip
+        run: |
+          $v = (Get-Content package.json | ConvertFrom-Json).version
+          New-Item -ItemType Directory riser | Out-Null
+          Copy-Item dist/riser.exe, README.md, LICENSE riser
+          Compress-Archive -Path riser -DestinationPath "riser-$v-windows.zip"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: tried
+          path: |
+            shots
+            riser-*-windows.zip
+          retention-days: 7
+      - name: Publish
+        if: ${{ !inputs.dry_run }}
+        run: |
+          $v = (Get-Content package.json | ConvertFrom-Json).version
+          gh release create "v$v" "riser-$v-windows.zip" --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "Riser $v" --notes-file docs/release.md
