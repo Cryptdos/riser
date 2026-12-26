@@ -45,7 +45,7 @@ if (import.meta.main) {
       ].join("\n") + "\n",
     );
     // The icon can only be set on Windows.
-    const icon = name === "windows" && process.platform === "win32" ? [`--windows-icon=${join(root, "src", "web", "public", "riser.ico")}`, "--windows-title=Riser"] : [];
+    const icon = name === "windows" && process.platform === "win32" ? [`--windows-icon=${join(root, "assets", "riser.ico")}`, "--windows-title=Riser"] : [];
     await run(["bun", "build", "--compile", "--minify", `--target=${target[0]}`, ...icon, entry, "--outfile", join("dist", target[1])]);
     console.log(`Built dist/${target[1]}`);
   }

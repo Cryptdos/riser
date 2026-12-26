@@ -21,3 +21,7 @@ export const PRESETS = list.map((p) => ({ name: p.name, codes: p.codes, protocol
 /** Those meant for a code first. */
 export const presetsFor = (code: string) => PRESETS.map((p, i) => ({ ...p, i })).sort((a, b) => Number(b.codes.includes(code)) - Number(a.codes.includes(code)));
 export const presetPoints = (i: number): Point[] => list[i]!.points.map(([name, io, signal, net]) => ({ id: newId(), name, io, signal, ...(net ? { net: true } : {}) }));
+
+/** What the usual codes stand for, where a drawing's legend doesn't say. */
+const NAMES: Record<string, string> = { AHU: "Air handling unit", EF: "Extract fan", FCU: "Fan coil unit", LDP: "Leak detection panel", LDZ: "Leak detection zone", OS: "BMS outstation", SF: "Supply fan", VAV: "VAV box" };
+export const usualName = (code: string): string => NAMES[code] ?? "";

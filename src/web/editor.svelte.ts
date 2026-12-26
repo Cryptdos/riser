@@ -4,6 +4,7 @@ import { computeRuns } from "../core/runs";
 import { checks } from "../core/checks";
 import { adopt, mergeSuggestions, revise } from "../core/link";
 import { type Family, isGeneric, legendName, readTitleBlock } from "../core/text";
+import { usualName } from "../core/presets";
 import { titleStrip } from "../core/strip";
 import { ApiError, at, loadProject, saveProject, upload } from "./api";
 import { greySheet, openPdf, sheetText } from "./pdf";
@@ -12,6 +13,8 @@ import { say } from "./ui.svelte";
 
 export type Tool = "select" | "example" | "exclude" | "place" | "scale" | "measure" | "run";
 export type Tab = "drawings" | "takeoff" | "runs" | "points" | "estimate" | "bid";
+
+const unread = (e: unknown) => ((e as Error).name === "PasswordException" ? "it needs a password to open. Save a copy without one and add that" : (e as Error).message);
 
 export class Editor {
   // Replaced whole at each change, never altered in place: the undo is the ones before.
@@ -46,25 +49,44 @@ export class Editor {
   private lastKey = "";
   private timer: ReturnType<typeof setTimeout> | undefined;
   private inFlight: Promise<void> | undefined;
-  private events: EventSource;
+  private events: EventSource | undefined;
 
   constructor(public readonly id: string, project: Project, private version: string) {
     this.project = project;
     this.sheetId = project.sheets[0]?.id ?? "";
     if (project.sheets.length) this.tab = "takeoff";
-    this.events = new EventSource(at(id, "/events"));
+    this.listen();
+    document.addEventListener("visibilitychange", this.listen);
+    window.addEventListener("pagehide", this.deaf);
+    window.addEventListener("pageshow", this.listen);
+  }
+  /**
+   * Hear of changes made elsewhere, while this page is in sight. A browser allows six connections to one place, so pages
+   * out of sight let theirs go; the server says where the project has got to when one comes back.
+   */
+  private listen = () => {
+    if (document.hidden) return this.deaf();
+    if (this.events) return;
+    this.events = new EventSource(at(this.id, "/events"));
     this.events.addEventListener("saved", (e) => {
       if (e.data === this.version || this.inFlight) return;
       if (this.saving === "saved") void this.reload("Changed somewhere else, so it's been loaded again");
       else this.saving = "clash";
     });
-  }
+  };
+  private deaf = () => {
+    this.events?.close();
+    this.events = undefined;
+  };
   static async open(id: string): Promise<Editor> {
     const { project, version } = await loadProject(id);
     return new Editor(id, project, version);
   }
   close() {
-    this.events.close();
+    document.removeEventListener("visibilitychange", this.listen);
+    window.removeEventListener("pagehide", this.deaf);
+    window.removeEventListener("pageshow", this.listen);
+    this.deaf();
     void this.flush();
   }
   async reload(why?: string) {
@@ -205,7 +227,7 @@ export class Editor {
         if (!this.sheetId || !this.project.sheets.some((s) => s.id === this.sheetId)) this.sheetId = sheets[0]!.id;
         if (kept.locked) say(`${f.name} is locked against changes: it works as usual, but goes into the bid pack as a picture`);
       } catch (e) {
-        say(`${f.name}: ${(e as Error).message}`, "error");
+        say(`${f.name}: ${unread(e)}`, "error");
       }
     }
     this.busy = "";
@@ -250,7 +272,7 @@ export class Editor {
       });
       say(`Revision taken in: ${r.fresh} new, ${r.moved} moved, ${r.gone} gone${samePage ? "" : ". The page is another size, so set its scale again"}`, "good");
     } catch (e) {
-      say(`${f.name}: ${(e as Error).message}`, "error");
+      say(`${f.name}: ${unread(e)}`, "error");
     }
     this.busy = "";
   }
@@ -259,7 +281,7 @@ export class Editor {
   async takeOff(f: Family) {
     const s = this.sheet!;
     const { lines } = await sheetText(this.id, s);
-    let name = legendName(lines, f.code, s.exclude) || f.code;
+    let name = legendName(lines, f.code, s.exclude) || usualName(f.code) || f.code;
     if (this.project.types.some((t) => t.name === name)) name += `, ${f.code}`;
     const t = newType({ code: f.code, name, pattern: f.pattern, kind: /outstation|control panel|bms panel/i.test(name) ? "panel" : "device" }, this.project.types);
     this.edit((p) => p.types.push(t));

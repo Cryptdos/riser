@@ -1,1 +1,54 @@
-# riser
+# Riser
+
+A small takeoff tool for building services controls: count devices off PDF drawings, measure the cable back to the outstation, list the points, price it, and send out a bid pack as one PDF. One portable program, nothing to install, and it works with no internet.
+
+## Run it
+
+Put `riser.exe` in a folder of its own and double-click it. It opens in your browser. Close its window, or use **Settings > Close Riser**, to stop it. Projects are kept in a `projects` folder beside the program: a folder each, with the drawings inside, so a project can be copied, zipped or backed up as it is.
+
+The program isn't signed, so Windows may ask before running it the first time.
+
+## A job from start to finish
+
+1. **Drawings.** Drop the PDFs in. Riser reads each sheet's number, title, revision and stated scale, and keeps the register. A new revision replaces the old sheet: what moved is followed, what's gone is flagged, and what's new is suggested.
+2. **Takeoff.** Riser lists the families of tags on the sheet (`VAV-*`, `FCU-*`, `T`). *Take off* suggests every one. Draw a tight box round one symbol and it finds the rest, turned and mirrored too, and flags symbols with no tag and tags with no symbol. Nothing counts until you adopt it: **A** adopts, **R** rejects, the arrows move along.
+3. **What isn't drawn.** Place devices by hand, or one beside every device of another type, such as a supply air sensor to each VAV. They're marked as added all the way through to the bid.
+4. **Scale.** Measure a known dimension on each sheet. Riser doesn't trust the title block, since a PDF is often printed or cropped to another size, and it says so in the checks and the bid until you've measured.
+5. **Runs.** Give a type its cables: back to the outstation, on a bus from one device to the next, or to the nearest of another type, with an allowance for each run. Drag a route to bend it. Cables to an outstation on another sheet go by a *riser*. Runs of anything else can be drawn by hand.
+6. **Points.** Set them once for a type. A device can be wired point by point or sit on the network. *Export for Ferrule* gives a CSV that Ferrule's points import takes as it is.
+7. **Estimate.** Supply cost and hours for each line, a labour rate, wastage, overheads and mark-up. A line with no price is flagged and never counted as nothing; 0 is free issue.
+8. **Bid.** A pack with a cover, scope and basis, quantities, device, cable and points schedules, and the marked-up drawings. Send it with blank rates for a contractor to fill in, with quantities only, with one total, or priced line by line. Your cost and mark-up are never in it.
+
+**Check**, at the top right, lists what would make the bid wrong. Ctrl+Z undoes anything.
+
+## On the network
+
+Riser answers only its own computer until you turn on **Settings > Network access**. Others then open the address shown and give the access key once. It's plain HTTP, meant for an office network and not for the internet. If two people change one project at the same time, the second is asked which to keep.
+
+Everything the interface does goes through an [API](docs/API.md), so other programs can use it too.
+
+## Limits
+
+- Find similar compares shapes at one size: the same symbol drawn at another scale needs its own example.
+- Scanned drawings have no text, so they're counted by symbol only, and tags are typed in.
+- Cable lengths are plan lengths plus your allowances. They're for pricing, not for cutting.
+- A PDF that needs a password won't open. One locked only against changes works, and goes into the bid as a picture.
+
+## Build it
+
+Needs [Bun](https://bun.sh).
+
+```
+bun install
+bun run build        # the interface, into dist/web
+bun start            # run from source
+bun run build:exe    # dist/riser.exe; add --target linux or mac for those
+bun run dev          # rebuild as you edit
+bun run typecheck
+bun test tests
+bun run test:ui      # the whole interface in Chrome, on made-up drawings
+```
+
+`src/core` is the takeoff itself, with no browser or server in it. `src/server` keeps projects and serves the API. `src/web` is the Svelte interface.
+
+GPL-3.0.

@@ -10,7 +10,8 @@
     "build:exe": "bun scripts/build.ts --exe",
     "dev": "bun scripts/dev.ts",
     "typecheck": "tsc --noEmit && svelte-check --tsconfig ./tsconfig.json --threshold error",
-    "test": "bun test"
+    "test": "bun test tests",
+    "test:ui": "bun tests/ui.ts"
   },
   "dependencies": {
     "hono": "^5.0.6",

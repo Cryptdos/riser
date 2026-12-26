@@ -127,7 +127,7 @@ export function createApp(o: AppOptions) {
         on = false;
         stop();
       });
-      await s.writeSSE({ event: "hello", data: o.version });
+      await s.writeSSE({ event: "saved", data: (await storage.load(id)).version });
       while (on) {
         await s.sleep(25_000);
         if (on) await s.writeSSE({ event: "still", data: "" });

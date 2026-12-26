@@ -1,0 +1,30 @@
+# Riser's API
+
+JSON over HTTP at `http://127.0.0.1:4820`, or the next free port. The interface uses nothing else. An error is `{ "error": "…" }` with a 4xx status.
+
+From the computer Riser runs on, no key is needed. From another, turn network access on and send `Authorization: Bearer <access key>`.
+
+| | |
+|---|---|
+| `GET /api/health` | `{ ok, app: "riser", version }`, with no key |
+| `GET /api/projects` | Every project, newest first |
+| `POST /api/projects` | `{ name }` makes one and returns `{ id }` |
+| `GET /api/projects/:id` | The whole project; its version is the `ETag` |
+| `PUT /api/projects/:id` | Replaces it. Send the version as `If-Match`: a 409 means someone else saved first, so read it again |
+| `DELETE /api/projects/:id` | Moves it to the `Deleted` folder |
+| `POST /api/projects/:id/duplicate` | `{ name }` |
+| `GET /api/projects/:id/summary` | Worked out: counts, runs, cable totals, points, estimate and checks |
+| `GET /api/projects/:id/csv/:list` | `takeoff`, `runs`, `points`, `ferrule` or `estimate`; `?panel=<tag>` limits `ferrule` to one outstation |
+| `POST /api/projects/:id/bid` | The bid pack as a PDF, also kept in the project's `exports` folder |
+| `POST /api/projects/:id/drawings?name=<file>` | The PDF as the body; returns its register entry, which goes in the project's `files` with a sheet for each page |
+| `GET /api/projects/:id/drawings/:file` | The PDF |
+| `PUT /api/projects/:id/drawings/:file/pages/:page` | A JPEG of a page of a locked PDF, for the bid pack |
+| `GET /api/projects/:id/events` | Server-sent events: `saved`, with the version, on connecting and at each save |
+
+`src/core/model.ts` describes a project. Places on a sheet are in PDF points from its top left, as it's viewed. An item counts only when its `status` is `adopted`, so a program adding items should send them as `suggested` and leave the answer to a person.
+
+Finding symbols happens in the browser, so the API can't start a search.
+
+## Ferrule's CSV
+
+`System, Tag, Description, Point, Form, Signal, Type, Terminals`: a row for each wired point, and one `comms` row for each networked device.

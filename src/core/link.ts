@@ -128,6 +128,7 @@ export interface Revised {
 /** Carry a sheet's takeoff onto a new revision: tags read again, what moved followed, what's gone flagged, what's new suggested. */
 export function revise(p: Project, sheet: Sheet, words: Word[]): Revised {
   const r: Revised = { moved: 0, gone: 0, fresh: 0 };
+  const by = new Map<string, [number, number]>();
   const drop = (i: Item, ...f: Flag[]) => (i.flags = (i.flags ?? []).filter((x) => !f.includes(x)));
   for (const type of p.types) {
     if (!type.pattern) continue;
@@ -153,6 +154,7 @@ export function revise(p: Project, sheet: Sheet, words: Word[]): Revised {
       if (Math.hypot(dx, dy) > 2) {
         i.x += dx;
         i.y += dy;
+        by.set(i.id, [dx, dy]);
         // Its label moved; whether the symbol went with it is for a person to see.
         if (i.source === "match") i.flags!.push("check-position");
         r.moved++;
@@ -162,6 +164,11 @@ export function revise(p: Project, sheet: Sheet, words: Word[]): Revised {
       p.items.push({ id: newId(), typeId: type.id, sheetId: sheet.id, ...centre(t.box), w: t.box.w, h: t.box.h, tag: generic ? "" : t.text, tagAt: t.box, status: "suggested", source: "tag", note: "" });
       r.fresh++;
     }
+  }
+  // One added to a device goes with it.
+  for (const i of p.items) {
+    const d = i.added && i.sheetId === sheet.id ? Object.values(i.from ?? {}).map((h) => by.get(h)).find(Boolean) : undefined;
+    if (d) [i.x, i.y] = [i.x + d[0], i.y + d[1]];
   }
   return r;
 }
