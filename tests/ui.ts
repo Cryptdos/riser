@@ -507,6 +507,11 @@ try {
   await pg.evaluate(() => ([...document.querySelectorAll("a.sheet")][1] as HTMLElement).click());
   await pg.waitForSelector("footer");
   ok("and opened from there", await pg.$eval("footer", (x) => (x as HTMLElement).innerText.includes("Sheet 2 / 3")));
+  // Opened at a sheet, what's picked stays picked as the project is changed.
+  await click("+ Device");
+  await prop("Name", "Damper");
+  await click("+ Cable");
+  ok("changes made keep what's picked", [await pg.$eval(".float .title", (x) => x.textContent), (await state()).types.find((t) => t.name === "Damper")?.cables.length], ["Properties: Type", 1]);
   // A drawing with mistakes in it: all of it taken off, what's doubtful said, and each put right by hand.
   const wrong = { "VAV-01-002": "VAV-01-001", "VAV-01-003": "VAB-01-003" };
   await start("Messy", await write("messy.pdf", await sheet({ tags: wrong })));

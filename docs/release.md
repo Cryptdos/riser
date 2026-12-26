@@ -2,6 +2,10 @@ A takeoff tool for building services controls: count devices off PDF drawings, m
 
 **To run it:** unzip, then double-click `riser.exe`. It opens in your browser. It isn't signed, so Windows may ask before running it the first time.
 
+**New in 1.4.1**
+
+- **Properties keep to what you picked.** A project opened from one of its sheets on the list of projects went back to the sheet's properties at every change, such as + Cable. Now a type, an item or a run stays picked while you work on it.
+
 **New in 1.4**
 
 - **Areas split the cabling.** Draw a box round part of a sheet and name it, North or South say: from the sheet's properties (+ Area) or by right-clicking the drawing. The devices in each area get rings and chains of their own, split further only where a cable takes no more devices on one. Devices outside every area are shared out as before. Two boxes with the same name make one area of a part that isn't square.

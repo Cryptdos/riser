@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { ApiError, call, send } from "./api";
   import { Editor } from "./editor.svelte";
   import { drop, say, toasts } from "./ui.svelte";
@@ -45,7 +46,9 @@
       say((x as Error).message, "error");
     }
   }
-  $effect(() => void route());
+  // Once on opening, and then only when the address changes. Nothing route reads is tracked: if it were, every change to
+  // the project would route again and pick the sheet in the address afresh, losing whatever was picked.
+  $effect(() => untrack(() => void route()));
   $effect(() => {
     document.title = editor ? `${editor.project.name} | Riser` : "Riser";
   });
