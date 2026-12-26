@@ -1,0 +1,10 @@
+node_modules
+dist/
+.DS_Store
+# Copied from pdfjs-dist by scripts/build.ts
+src/web/public/pdfjs/
+# Projects, drawings and settings are the user's own, and never committed
+projects/
+riser-library.json
+riser-settings.json
+*.pdf
