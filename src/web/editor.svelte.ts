@@ -395,13 +395,29 @@ export class Editor {
     this.lastKey = "";
     this.busy = "";
   }
-  answer(ids: string[], yes: boolean) {
+  /**
+   * Adopt or reject suggestions. With `onward`, the next on this sheet still waiting is picked and brought into sight, in
+   * the review's order from the first answered, so a review goes on with A, A, A however each was answered.
+   */
+  answer(ids: string[], yes: boolean, onward = false) {
     const set = new Set(ids);
+    const was = this.waiting;
     this.edit((p) => {
       const list = p.items.filter((i) => set.has(i.id));
       if (yes) adopt(p, list);
       else for (const i of list) i.status = "rejected";
     });
+    if (!onward) return;
+    const at = was.findIndex((i) => set.has(i.id));
+    if (at < 0) {
+      if (!yes) this.picked = this.picked.filter((id) => !set.has(id));
+      return;
+    }
+    const left = new Set(this.waiting.map((i) => i.id));
+    const next = [...was.slice(at + 1), ...was.slice(0, at)].find((i) => left.has(i.id));
+    this.picked = next ? [next.id] : [];
+    this.runKey = this.routeId = "";
+    if (next) this.look = { ids: [next.id], n: (this.look?.n ?? 0) + 1 };
   }
   place(typeId: string, x: number, y: number) {
     const t = this.project.types.find((t) => t.id === typeId)!;
@@ -478,10 +494,11 @@ export class Editor {
   }
 }
 /** A cable of the project's by its id, or one from the library (`lib:` and its name) added to it. */
+/** A cable's id from a list's value: the usual ones, and one of any name typed, are added to the project the first time. */
 export function cableFrom(p: Project, v: string): string {
   if (!v.startsWith("lib:")) return v;
-  const name = v.slice(4);
-  const had = p.cables.find((c) => c.name === name);
+  const name = v.slice(4).trim();
+  const had = p.cables.find((c) => c.name.toLowerCase() === name.toLowerCase());
   if (had) return had.id;
   const id = newId();
   p.cables.push({ id, name, colour: nextColour(p.cables.map((c) => c.colour)), busMax: cableMax(name) });

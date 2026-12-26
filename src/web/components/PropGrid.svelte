@@ -22,7 +22,17 @@
   } & (
     | { kind: "text" | "area"; value: string; mixed?: boolean; list?: string[]; hint?: string; suggested?: { value: string; why: string }; set: (v: string) => void }
     | { kind: "number"; value: number | undefined; mixed?: boolean; unit?: string; hint?: string; min?: number; set: (v: number | undefined) => void }
-    | { kind: "select"; value: string; mixed?: boolean; options: { v: string; label: string; group?: string }[]; set: (v: string) => void }
+    | {
+        kind: "select";
+        value: string;
+        mixed?: boolean;
+        options: { v: string; label: string; group?: string }[];
+        set: (v: string) => void;
+        /** Typed into, its list narrowed to what matches: for a long list, such as the cables. */
+        search?: boolean;
+        /** What's typed that's on no list is kept, as the value this makes of it: a cable of any name. */
+        other?: (typed: string) => string;
+      }
     | { kind: "choices"; value: string; mixed?: boolean; options: { v: string; label: string; title?: string }[]; set: (v: string) => void }
     | { kind: "tick"; value: boolean; mixed?: boolean; set: (v: boolean) => void }
     | { kind: "colour"; value: string; set: (v: string) => void }
@@ -92,7 +102,7 @@
     const t = typed?.key === r.key ? typed.text.trim().toLowerCase() : "";
     return !t || t === r.value.toLowerCase() ? all : all.filter((o) => o.toLowerCase().includes(t));
   };
-  function openList(r: Text, from: HTMLElement | null) {
+  function openList(r: PropRow, from: HTMLElement | null) {
     anchor = (from?.closest(".box") as HTMLElement | null) ?? undefined;
     dropped = r.key;
     active = -1;
@@ -104,6 +114,67 @@
     if (r.mixed ? t : t !== r.value) r.set(t);
     if (box) box.value = r.mixed ? t : ((rows.find((x) => x.key === r.key) as Text | undefined)?.value ?? t);
   }
+  // A long list typed into (a select with `search`): every word typed in what's shown, a number as a whole, so "2 pair"
+  // isn't 12 or 20 pair; "2pr", "2c" and "mm2" read as written out.
+  type Sel = Extract<PropRow, { kind: "select" }>;
+  const plain = (s: string) => ` ${s.toLowerCase().replace(/(\d)\s*prs?\b/g, "$1 pair").replace(/(\d)\s*(?:c|cores?)\b/g, "$1 core").replace(/mm2\b/g, "mm²").replace(/[-,()]/g, " ").replace(/\s+/g, " ")} `;
+  const tokens = (s: string) => plain(s).match(/\d+(?:\.\d+)?(?: (?:pair|core|mm²|awg))?|[^\s]+/g) ?? [];
+  const matches = (label: string, q: string[]) => {
+    const l = plain(label);
+    return q.every((w) => (/^\d/.test(w) ? new RegExp(`[^0-9.]${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![0-9])`).test(l) : l.includes(w)));
+  };
+  /** Just come into: all of it selected, to be typed over. */
+  let selecting = false;
+  /** What's typed, when it's this row's. */
+  const typedIn = (r: PropRow) => (typed?.key === r.key ? typed.text.trim() : "");
+  const found = (r: Sel) => {
+    const t = typedIn(r);
+    const label = r.options.find((o) => o.v === r.value)?.label;
+    const q = t && t !== label ? tokens(t) : [];
+    return q.length ? r.options.filter((o) => matches(o.label, q)) : r.options;
+  };
+  /** What's typed, if it's to be kept as it is: it's on no list. */
+  const otherOf = (r: Sel) => {
+    const t = typedIn(r);
+    return r.other && t && !r.options.some((o) => o.label.toLowerCase() === t.toLowerCase()) ? t : "";
+  };
+  function pickOption(r: Sel, v: string, box?: HTMLInputElement | null) {
+    typed = null;
+    dropped = "";
+    if (r.mixed || v !== r.value) r.set(v);
+    if (!box) return;
+    box.value = r.options.find((o) => o.v === v)?.label ?? box.value;
+    // Still in it, what's typed next is another search.
+    if (document.activeElement === box) box.select();
+  }
+  function selectKey(ev: KeyboardEvent, r: Sel) {
+    const box = ev.currentTarget as HTMLInputElement;
+    const list = found(r);
+    const extra = otherOf(r);
+    const n = list.length + (extra ? 1 : 0);
+    if (ev.key === "Escape") {
+      if (dropped !== r.key && !typed) return;
+      ev.stopPropagation();
+      dropped = "";
+      typed = null;
+      box.value = r.mixed ? "" : (r.options.find((o) => o.v === r.value)?.label ?? "");
+    } else if (ev.key === "Enter") {
+      ev.preventDefault();
+      const t = typedIn(r);
+      const exact = list.find((o) => o.label.toLowerCase() === t.toLowerCase());
+      const o = active >= 0 ? list[active] : (exact ?? (t && list.length === 1 ? list[0] : undefined));
+      if (o) pickOption(r, o.v, box);
+      else if (extra) pickOption(r, r.other!(extra), box);
+    } else if (ev.key === "ArrowDown") {
+      ev.preventDefault();
+      if (dropped !== r.key) return openList(r, box);
+      active = Math.min(n - 1, active + 1);
+    } else if (ev.key === "ArrowUp" && dropped === r.key) {
+      ev.preventDefault();
+      active = Math.max(-1, active - 1);
+    }
+  }
+
   function comboKey(ev: KeyboardEvent, r: Text) {
     const box = ev.currentTarget as HTMLInputElement;
     const list = dropped === r.key ? picks(r) : [];
@@ -159,6 +230,50 @@
     <textarea id={id(r)} class="ed" rows="3" placeholder={r.mixed ? "(mixed)" : r.hint} value={r.mixed ? "" : r.value} onchange={(e) => r.set(e.currentTarget.value.trim())}></textarea>
   {:else if r.kind === "number"}
     <span class="box"><input id={id(r)} class="n" inputmode="decimal" value={r.mixed ? "" : (r.value ?? "")} placeholder={r.mixed ? "(mixed)" : r.hint} onchange={(e) => { const v = num(e.currentTarget.value); if (v !== undefined && !(v >= (r.min ?? 0))) { say(`${r.label} takes a number${r.min === undefined ? ", 0 or more" : ` from ${r.min}`}`, "error"); e.currentTarget.value = String(r.value ?? ""); } else { r.set(v); e.currentTarget.value = String(v ?? ""); } }} />{#if r.unit}<span class="unit">{r.unit}</span>{/if}</span>
+  {:else if r.kind === "select" && r.search}
+    {@const label = r.options.find((o) => o.v === r.value)?.label ?? ""}
+    <span class="box">
+      <input
+        id={id(r)}
+        class="n"
+        title={r.mixed ? "" : label}
+        value={r.mixed ? "" : label}
+        placeholder={r.mixed ? "(mixed)" : "Type to find one"}
+        role="combobox"
+        aria-autocomplete="list"
+        aria-expanded={dropped === r.key}
+        aria-controls="{id(r)}-list"
+        aria-activedescendant={dropped === r.key && active >= 0 ? `${id(r)}-${active}` : undefined}
+        onfocus={(e) => {
+          e.currentTarget.select();
+          selecting = true;
+        }}
+        onmouseup={(e) => {
+          // The click that brought it here would put the caret in what's selected to be typed over.
+          if (selecting) e.preventDefault();
+          selecting = false;
+        }}
+        oninput={(e) => {
+          selecting = false;
+          typed = { key: r.key, text: e.currentTarget.value };
+          if (dropped !== r.key) openList(r, e.currentTarget);
+          active = typedIn(r) && found(r).length ? 0 : -1;
+        }}
+        onkeydown={(e) => selectKey(e, r)}
+        onblur={(e) => {
+          // Left with a name on its list, that's the one; anything else goes back to what it was.
+          const t = typedIn(r);
+          const o = t ? r.options.find((o) => o.label.toLowerCase() === t.toLowerCase()) : undefined;
+          if (dropped === r.key) dropped = "";
+          if (o) pickOption(r, o.v, e.currentTarget);
+          else if (typed?.key === r.key) {
+            typed = null;
+            e.currentTarget.value = r.mixed ? "" : label;
+          }
+        }}
+      />
+      <button type="button" class="drop" class:open={dropped === r.key} tabindex="-1" title="Pick from its list" aria-label="{r.label}: pick from its list" onmousedown={(e) => e.preventDefault()} onclick={(e) => { picked = r.key; typed = null; if (dropped === r.key) dropped = ""; else openList(r, e.currentTarget); document.getElementById(id(r))?.focus(); }}>▾</button>
+    </span>
   {:else if r.kind === "select"}
     <select id={id(r)} class="ed" value={r.mixed ? "\0" : r.value} onchange={(e) => r.set(e.currentTarget.value)}>{#if r.mixed}<option value={"\0"} disabled>(mixed)</option>{/if}{#each r.options.filter((o) => !o.group) as o (o.v)}<option value={o.v}>{o.label}</option>{/each}{#each new Set(r.options.flatMap((o) => o.group ?? [])) as g (g)}<optgroup label={g}>{#each r.options.filter((o) => o.group === g) as o (o.v)}<option value={o.v}>{o.label}</option>{/each}</optgroup>{/each}</select>
   {:else if r.kind === "choices"}
@@ -213,6 +328,19 @@
                   <button type="button" role="option" id="{id(r)}-{i}" aria-selected={!r.mixed && o === r.value} class:on={!r.mixed && o === r.value} class:active={i === active} tabindex="-1" onmousedown={(ev) => ev.preventDefault()} onclick={() => commitText(r, o, document.getElementById(id(r)) as HTMLInputElement | null)}>{o}</button>
                 {/each}
                 {#if !list.length}<span class="nomatch">Nothing in its list matches: what's typed is kept.</span>{/if}
+              </div>
+            {:else if r.kind === "select" && r.search && dropped === r.key}
+              {@const list = found(r)}
+              {@const extra = otherOf(r)}
+              {@const box = () => document.getElementById(id(r)) as HTMLInputElement | null}
+              {@const head = (o: { group?: string }) => o.group ?? (list.some((x) => x.group) ? "In this project" : "")}
+              <div class="combolist" id="{id(r)}-list" role="listbox" aria-label="{r.label}: its list" style={popAt(anchor, 300)} use:portal use:keepIn>
+                {#each list as o, i (o.v)}
+                  {#if head(o) && (!i || head(o) !== head(list[i - 1]!))}<span class="cgroup" role="presentation">{head(o)}</span>{/if}
+                  <button type="button" role="option" id="{id(r)}-{i}" aria-selected={!r.mixed && o.v === r.value} class:on={!r.mixed && o.v === r.value} class:active={i === active} tabindex="-1" onmousedown={(ev) => ev.preventDefault()} onclick={() => pickOption(r, o.v, box())}>{o.label}</button>
+                {/each}
+                {#if extra}<button type="button" role="option" id="{id(r)}-{list.length}" aria-selected="false" class="other" class:active={active === list.length} tabindex="-1" onmousedown={(ev) => ev.preventDefault()} onclick={() => pickOption(r, r.other!(extra), box())}>Use “{extra}”, not on the list</button>
+                {:else if !list.length}<span class="nomatch">Nothing on its list matches.</span>{/if}
               </div>
             {/if}
           {/if}
@@ -280,6 +408,8 @@
   .combolist button:hover, .combolist button.active { background: var(--hover); }
   .combolist button.on { border-color: var(--accent); font-weight: 600; }
   .nomatch { padding: 2px 8px; color: var(--text-3); font-size: 11.5px; }
+  .cgroup { flex: none; padding: 5px 8px 2px; color: var(--text-3); font-size: 11px; font-weight: 600; }
+  .combolist button.other { color: var(--accent); }
   .note { margin: 6px 8px; }
   .acts { display: flex; flex-wrap: wrap; gap: 5px; padding: 6px 8px; border-top: 1px solid var(--line); }
   .held { padding: 6px 8px; border-top: 1px solid var(--line); }

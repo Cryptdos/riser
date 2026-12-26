@@ -28,6 +28,8 @@
     : "project",
   );
   const m = (x: number | undefined) => (x === undefined ? "No scale" : `${x.toFixed(1)} m`);
+  /** Cables are typed to find one, and one of any name can be typed: it's added to the project's. */
+  const anyCable = { search: true, other: (name: string) => `lib:${name}` } as const;
   /** The project's cables, then the usual ones it hasn't: picking one of those adds it. */
   const cableOptions = $derived([...p.cables.map((c) => ({ v: c.id, label: c.name })), ...CABLES.flatMap((g) => g.names.filter((n) => !p.cables.some((c) => c.name === n)).map((n) => ({ v: `lib:${n}`, label: n, group: `Add: ${g.group}` })))]);
   let deleting = $state("");
@@ -70,11 +72,11 @@
     const type = alike((i) => i.typeId) ? p.types.find((t) => t.id === items[0]!.typeId) : undefined;
     const waits = items.some((i) => i.status === "suggested");
     const rows: PropRow[] = [];
-    if (waits) rows.push({ key: "answer", cat: "Item", kind: "acts", acts: [{ label: one ? "Adopt" : `Adopt ${items.length}`, primary: true, run: () => e.answer(e.picked, true) }, { label: "Reject", run: () => { e.answer(e.picked, false); e.picked = []; } }] });
+    if (waits) rows.push({ key: "answer", cat: "Item", kind: "acts", acts: [{ label: one ? "Adopt" : `Adopt ${items.length}`, primary: true, run: () => e.answer(e.picked, true, true) }, { label: "Reject", run: () => e.answer(e.picked, false, true) }] });
     for (const d of (one && e.doubts.get(one.id)) ?? []) {
       rows.push({ key: `f-${d.kind}`, cat: "Item", kind: "note", tone: "warn", value: `${d.text}.` });
       const acts: Extract<PropRow, { kind: "acts" }>["acts"] = [{ label: "It's right", title: "Looked at: don't say it again", run: () => e.right(one!.id, d.kind) }];
-      if (d.kind === "duplicate") acts.push({ label: "Drawn twice", title: "It's the same one: leave this one out of the count", run: () => { e.answer([one!.id], false); e.picked = []; } });
+      if (d.kind === "duplicate") acts.push({ label: "Drawn twice", title: "It's the same one: leave this one out of the count", run: () => e.answer([one!.id], false, true) });
       rows.push({ key: `s-${d.kind}`, cat: "Item", kind: "acts", acts });
     }
     if (one) {
@@ -133,7 +135,7 @@
     const rows: PropRow[] = free
       ? [
           { key: "name", cat: "Run", label: "Name", kind: "text", value: free.name, set: (v) => set((x) => (x.name = v)) },
-          { key: "cable", cat: "Run", label: "Cable", kind: "select", value: free.cableId, options: cableOptions, set: (v) => e.edit((p) => (p.runs.find((x) => x.id === r.freeId)!.cableId = cableFrom(p, v))) },
+          { key: "cable", cat: "Run", label: "Cable", kind: "select", value: free.cableId, options: cableOptions, ...anyCable, set: (v) => e.edit((p) => (p.runs.find((x) => x.id === r.freeId)!.cableId = cableFrom(p, v))) },
         ]
       : [
           { key: "from", cat: "Run", label: "From", kind: "read", value: r.from },
@@ -183,7 +185,7 @@
       ...(own
         ? [
             { key: "lname", cat, label: "Name", kind: "text", value: own.name, set: (v) => set((l) => (l.name = v || l.name)) },
-            { key: "lcable", cat, label: "Cable", kind: "select", value: own.cableId, options: cableOptions, set: (v) => { e.edit((p) => (p.loops.find((l) => l.id === own.id)!.cableId = cableFrom(p, v))); keep(own.id); } },
+            { key: "lcable", cat, label: "Cable", kind: "select", value: own.cableId, options: cableOptions, ...anyCable, set: (v) => { e.edit((p) => (p.loops.find((l) => l.id === own.id)!.cableId = cableFrom(p, v))); keep(own.id); } },
             { key: "lring", cat, label: "Runs as", kind: "choices", value: own.as, options: Object.entries(LOOPS).map(([v, label]) => ({ v, label })), set: (v) => set((l) => (l.as = v as LoopKind)) },
             ...(own.as === "shared" ? [linkRow("llink", cat, own.linkCableId, (v) => { e.edit((p) => link(p, p.loops.find((l) => l.id === own.id)!, v)); keep(own.id); })] : []),
             { key: "lallow", cat, label: "Allowance", kind: "number", unit: "m each length", value: own.allowance, set: (v) => set((l) => (l.allowance = v ?? 0)), why: "Added between each device and the next, and on the way home, for drops and tails." },
@@ -221,7 +223,7 @@
   }
 
   const link = (p: Project, x: { linkCableId?: string }, v: string) => { if (v) x.linkCableId = cableFrom(p, v); else delete x.linkCableId; };
-  const linkRow = (key: string, cat: string, value: string | undefined, set: (v: string) => void): PropRow => ({ key, cat, label: "Link in", kind: "select", value: value ?? "", options: [{ v: "", label: "The same cable" }, ...cableOptions], set, why: "The cable from the first device on to the next." });
+  const linkRow = (key: string, cat: string, value: string | undefined, set: (v: string) => void): PropRow => ({ key, cat, label: "Link in", kind: "select", value: value ?? "", options: [{ v: "", label: "The same cable" }, ...cableOptions], ...anyCable, set, why: "The cable from the first device on to the next." });
   function sharedRows(c: CableRule, cat: string, at: (f: (c: CableRule) => void) => void, setLink: (v: string) => void): PropRow[] {
     const cable = p.cables.find((x) => x.id === c.cableId);
     return [
@@ -283,7 +285,7 @@
         const cat = `Cable ${i + 1}`;
         const at = (f: (c: DeviceType["cables"][number]) => void) => set((t) => f(t.cables.find((x) => x.id === c.id)!));
         rows.push(
-          { key: `${c.id}-cable`, cat, label: "Cable", kind: "select", value: c.cableId, options: cableOptions, set: (v) => e.edit((p) => (p.types.find((x) => x.id === t.id)!.cables.find((x) => x.id === c.id)!.cableId = cableFrom(p, v))) },
+          { key: `${c.id}-cable`, cat, label: "Cable", kind: "select", value: c.cableId, options: cableOptions, ...anyCable, set: (v) => e.edit((p) => (p.types.find((x) => x.id === t.id)!.cables.find((x) => x.id === c.id)!.cableId = cableFrom(p, v))) },
           { key: `${c.id}-to`, cat, label: "Runs as", kind: "select", value: c.to === "nearest" ? `n:${c.targetTypeId}` : c.to, options: [{ v: "panel", label: "Separate runs" }, { v: "bus", label: "Daisy chain" }, { v: "ring", label: "Ring" }, { v: "shared", label: "Shared radials" }, ...others.map((o) => ({ v: `n:${o.id}`, label: `To the nearest ${o.name || o.code}` }))], set: (v) => at((c) => { if (v.startsWith("n:")) { c.to = "nearest"; c.targetTypeId = v.slice(2); } else { c.to = v as "panel" | "bus" | "ring" | "shared"; delete c.targetTypeId; } }), why: "Separate runs, chains and rings all start at the outstation. A chain goes in and out of each device and ends at the last; a ring comes back. A shared radial runs to the first of a pair, say, with a link on to the next, each on cores of its own." },
           ...(c.to === "shared" ? sharedRows(c, cat, at, (v) => e.edit((p) => link(p, p.types.find((x) => x.id === t.id)!.cables.find((x) => x.id === c.id)!, v))) : []),
           ...(c.to === "bus" || c.to === "ring" ? [{ key: `${c.id}-loops`, cat, label: c.to === "ring" ? "Rings" : "Chains", kind: "number", unit: "at each outstation", min: 1, value: c.loops ?? 1, set: (v) => at((c) => { if (v && v > 1) c.loops = Math.round(v); else delete c.loops; }), why: "Its devices are shared between them, near ones together. To choose what's on one yourself, pick devices on the drawing and ring them." } satisfies PropRow] : []),

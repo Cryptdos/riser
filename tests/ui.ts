@@ -78,6 +78,14 @@ try {
         return b.click();
       }
       const x = row.querySelector<HTMLInputElement | HTMLSelectElement>("input, select, textarea")!;
+      // A long list typed into: what's typed narrows it, and Enter takes the first it finds.
+      if (x.getAttribute("aria-autocomplete") === "list") {
+        x.focus();
+        x.value = value as string;
+        x.dispatchEvent(new Event("input", { bubbles: true }));
+        x.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+        return x.blur();
+      }
       if (x instanceof HTMLSelectElement) x.value = [...x.options].find((o) => o.text.trim().startsWith(value as string))!.value;
       else if (typeof value === "boolean") x.checked = value;
       else x.value = value;
@@ -590,6 +598,53 @@ try {
   await example(VAVS[0]!.x, VAVS[0]!.y);
   ok("found by symbol alone", await review(), "5 to review");
   await state();
+  // Reviewing one after another: however each is answered, the next is picked, so A, A, A goes on.
+  console.log("\nReview");
+  await start("Review", await write("review.pdf", await sheet({ tags: wrong })));
+  await click("VAV-*", ".browser button");
+  await idle();
+  await example(VAVS[0]!.x, VAVS[0]!.y);
+  ok("five to review", await review(), "5 to review");
+  const answering = () => pg.evaluate(() => [...document.querySelectorAll<HTMLElement>(".review button")].some((b) => b.innerText === "Adopt (A)"));
+  await pg.keyboard.press("ArrowRight");
+  await Bun.sleep(150);
+  await click("Adopt", ".pgrid .acts button");
+  ok("adopted in its properties, and on to the next", [await review(), await answering()], ["4 to review", true]);
+  await pg.keyboard.press("a");
+  await Bun.sleep(150);
+  ok("A for that one, and on again", [await review(), await answering()], ["3 to review", true]);
+  const at = await pg.evaluate(() => { const b = document.querySelector(".viewer rect.picked")!.getBoundingClientRect(); return [b.x + b.width / 2, b.y + b.height / 2] as [number, number]; });
+  await pg.mouse.click(...at, { button: "right" });
+  await pg.waitForSelector(".menu");
+  await pg.keyboard.press("a");
+  await Bun.sleep(150);
+  ok("A in its menu, the menu gone, and on", [await review(), await answering(), !!(await pg.$(".menu"))], ["2 to review", true, false]);
+  await pg.keyboard.press("r");
+  await Bun.sleep(150);
+  ok("R rejects and goes on", [await review(), await answering()], ["1 to review", true]);
+  await pg.keyboard.press("a");
+  m = await state();
+  ok("every one answered as it was", [m.items.filter((i) => i.status === "adopted").length, m.items.filter((i) => i.status === "rejected").length, !!(await pg.$(".review"))], [4, 1, false]);
+  // A cable typed to find it, or any cable typed.
+  await click("Variable air volume box", ".browser button");
+  await click("+ Cable");
+  const cableBox = async () => {
+    await pg.evaluate(() => (document.activeElement as HTMLElement)?.blur());
+    const x = await pg.evaluateHandle(() => [...document.querySelectorAll<HTMLElement>(".pgrid .row")].filter((x) => x.querySelector("label")?.textContent === "Cable").at(-1)!.querySelector("input")!);
+    await x.asElement()!.click();
+  };
+  const ruleCable = async () => { m = await state(); return m.cables.find((c) => c.id === m.types.find((t) => t.code === "VAV")!.cables[0]!.cableId)?.name; };
+  await cableBox();
+  await pg.keyboard.type("5308 2pr");
+  await Bun.sleep(150);
+  ok("found as it's typed", await pg.$$eval(".combolist button", (x) => x.map((b) => (b as HTMLElement).innerText)), ["BS 5308 instrumentation cable, 2 pair 0.5 mm², overall screen", "BS 5308 instrumentation cable, 2 pair 0.5 mm², individual and overall screens", "BS 5308 armoured instrumentation cable, 2 pair 0.5 mm², overall screen", "Use “5308 2pr”, not on the list"]);
+  await shot("cable-search");
+  await pg.keyboard.press("Enter");
+  ok("and picked", await ruleCable(), "BS 5308 instrumentation cable, 2 pair 0.5 mm², overall screen");
+  await cableBox();
+  await pg.keyboard.type("LV SWA 4-core 16 mm²");
+  await pg.keyboard.press("Enter");
+  ok("one on no list kept as it's typed", await ruleCable(), "LV SWA 4-core 16 mm²");
   console.log("\nClosing for another Riser");
   const mine = await id();
   await pg.evaluate(() => { const x = document.querySelector<HTMLInputElement>("input.name")!; x.value = "Named as it closed"; x.dispatchEvent(new Event("change", { bubbles: true })); });

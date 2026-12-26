@@ -96,7 +96,8 @@
   function set(list: GSet[]) {
     let bad = 0;
     e.edit((p) => {
-      const cableNamed = (v: string) => p.cables.find((c) => c.name.toLowerCase() === v.toLowerCase())?.id;
+      // A cable of the project's, one of the usual ones, or any name typed: those are added to the project's.
+      const cableNamed = (v: string) => (v.trim() ? cableFrom(p, `lib:${CABLES.flatMap((g) => g.names).find((n) => n.toLowerCase() === v.trim().toLowerCase()) ?? v}`) : undefined);
       for (const { row, col, value: v } of list) {
         const x = ["supply", "hours", "waste", "bus", "drum", "allow", "qty"].includes(col) ? num(v) : undefined;
         if (x !== undefined && !(x >= 0)) {
@@ -173,7 +174,7 @@
   <DataGrid
     label="Cable runs" store="runs" folded groups={cableGroups} {tools} oncells={set}
     cols={[{ key: "from", label: "From", w: 120 }, { key: "to", label: "To", w: 130 }, { key: "loop", label: "Loop", w: 110 }, { key: "as", label: "Run as", w: 90, drop: true }, { key: "cable", label: "Cable", w: 170, drop: true }, { key: "sheet", label: "Sheet", w: 130 }, { key: "way", label: "Route", w: 90 }, { key: "len", label: "Route m", w: 72, num: true }, { key: "on", label: "On containment m", w: 118, num: true }, { key: "allow", label: "Allowance m", w: 88, num: true }, { key: "qty", label: "Cables", w: 60, num: true }, { key: "total", label: "Total m", w: 72, num: true }]}
-    choices={(_, c) => (c === "cable" ? p.cables.map((x) => x.name) : c === "as" ? Object.values(LOOPS) : undefined)}
+    choices={(_, c) => (c === "cable" ? [...p.cables.map((x) => x.name), ...CABLES.flatMap((g) => g.names).filter((n) => !p.cables.some((x) => x.name === n))] : c === "as" ? Object.values(LOOPS) : undefined)}
     ondelete={(rows) => e.edit((p) => { p.runs = p.runs.filter((r) => !rows.some((x) => x.id === `free:${r.id}`)); p.loops = p.loops.filter((l) => !rows.some((x) => x.id === `loop:${l.id}`)); })}
     selected={e.runKey ? [!legs && at?.loopId ? `loop:${at.loopId}` : e.runKey] : []}
     onpick={(rows) => { e.gridPicked = rows.length; const r = runs.find((r) => r.key === rows[0]?.id || `loop:${r.loopId}` === rows[0]?.id); if (r) e.pick({ sheet: r.sheetId, run: r.key }); }}

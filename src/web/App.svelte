@@ -85,7 +85,9 @@
 <style>
   .lock { max-width: 320px; margin: 18vh auto; display: grid; gap: 10px; justify-items: start; }
   .lock input { width: 100%; }
-  .toasts { position: fixed; right: 16px; bottom: 36px; display: grid; gap: 8px; z-index: 70; max-width: 420px; }
+  /* A message doesn't stand in the way of what's under it: only its ✕ takes a click. */
+  .toasts { position: fixed; right: 16px; bottom: 36px; display: grid; gap: 8px; z-index: 70; max-width: 420px; pointer-events: none; }
+  .toast button { pointer-events: auto; }
   .toast { display: flex; gap: 10px; align-items: start; justify-content: space-between; padding: 9px 10px 9px 13px; background: var(--panel); border: 1px solid var(--line-strong); border-left: 4px solid var(--accent); border-radius: 5px; box-shadow: 0 4px 16px var(--shadow); font-size: 13px; }
   .toast.good { border-left-color: var(--good); }
   .toast.error { border-left-color: var(--error); }

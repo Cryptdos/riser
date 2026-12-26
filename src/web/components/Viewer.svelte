@@ -394,7 +394,7 @@
       const alike = items.filter((i) => i.typeId === t.id).map((i) => i.id);
       const few = wired.length < 2 ? "Pick two or more: Shift and drag a box round them, or Ctrl and click" : undefined;
       return show(on.length === 1 ? label(on[0]!) : `${on.length} picked`, [
-        ...(waits.length ? [{ label: `Adopt ${waits.length === 1 ? "it" : waits.length}`, sub: "A", run: () => e.answer(waits, true) }, { label: "Reject", sub: "R", run: () => { e.answer(waits, false); e.picked = []; } }] : []),
+        ...(waits.length ? [{ label: `Adopt ${waits.length === 1 ? "it" : waits.length}`, sub: "A", run: () => e.answer(waits, true, true) }, { label: "Reject", sub: "R", run: () => e.answer(waits, false, true) }] : []),
         { label: "Ring them on one cable", run: () => e.loop(wired, "ring"), ...(few ? { off: few } : {}) },
         { label: "Daisy chain them", run: () => e.loop(wired, "chain"), ...(few ? { off: few } : {}) },
         { label: "Share one radial", run: () => e.loop(wired, "shared"), ...(few ? { off: few } : {}) },

@@ -25,6 +25,15 @@
     box.querySelector<HTMLElement>("button:not([aria-disabled])")?.focus({ preventScroll: true });
   });
   function key(ev: KeyboardEvent) {
+    // A letter beside an item is its key, here as it is out of the menu.
+    const hot = !ev.ctrlKey && !ev.metaKey && !ev.altKey && /^[a-z]$/i.test(ev.key) ? items.find((it) => !it.off && it.sub?.toLowerCase() === ev.key.toLowerCase()) : undefined;
+    if (hot) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      onclose();
+      hot.run?.();
+      return;
+    }
     const all = [...box.querySelectorAll<HTMLElement>("button:not([aria-disabled])")];
     const n = all.indexOf(document.activeElement as HTMLElement);
     if (ev.key === "Escape") onclose();

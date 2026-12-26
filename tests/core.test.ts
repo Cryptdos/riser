@@ -5,7 +5,8 @@ import { toCsv } from "../src/core/csv";
 import { bySheet, estimate, orderCsv, quoted } from "../src/core/estimate";
 import { adopt, cutOff, mergeSuggestions, revise, suggest, takenBy } from "../src/core/link";
 import { crop, findSimilar, reshaped } from "../src/core/match";
-import { type Item, type Project, checkProject, newProject, newType, tidyLoops } from "../src/core/model";
+import { type Item, type Project, checkProject, coresOf, newProject, newType, tidyLoops } from "../src/core/model";
+import { CABLES, cableMax } from "../src/core/presets";
 import { ferruleCsv, pointRows } from "../src/core/points";
 import { shareOut } from "../src/core/containment";
 import { cableTotals, computeRuns, lengthOf, loopTotals, orderBySheet, routeLengths } from "../src/core/runs";
@@ -351,6 +352,17 @@ describe("defaults", () => {
     dev.plant = 0;
     l = estimate(p).lines.find((l) => l.key === "dev")!;
     expect([l.cost, l.given]).toEqual([180, ["hours"]]);
+  });
+});
+
+describe("the usual cables", () => {
+  test("Belden's, BS 5308 to 20 pair, and what's read from a name", () => {
+    const all = CABLES.flatMap((g) => g.names);
+    expect(["Belden 9841", "Belden 9842", "Belden 8723"].every((b) => all.some((n) => n.startsWith(b)))).toBe(true);
+    expect(all.filter((n) => n.startsWith("BS 5308 instrumentation cable") && n.endsWith("overall screen")).map((n) => Number(/(\d+) pair/.exec(n)![1]))).toEqual([1, 2, 5, 10, 15, 20]);
+    expect(new Set(all).size).toBe(all.length);
+    expect([coresOf("BS 5308 instrumentation cable, 10 pair 0.5 mm², overall screen"), coresOf("Belden 9842 or equivalent, RS-485 2 pair 24 AWG"), coresOf("LV SWA 4-core 16 mm²")]).toEqual([20, 4, 4]);
+    expect([cableMax("Belden 9841 or equivalent, RS-485 1 pair 24 AWG"), cableMax("RS-485 bus cable"), cableMax("Belden 8723 or equivalent, 2 pair 22 AWG individually screened")]).toEqual([32, 32, 0]);
   });
 });
 

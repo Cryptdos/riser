@@ -62,15 +62,8 @@
     e.look = { ids: [i.id], n: (e.look?.n ?? 0) + 1 };
   }
   function answer(yes: boolean) {
-    const i = now;
-    if (!i) return go(0);
-    const next = e.waiting[e.waiting.indexOf(i) + 1] ?? e.waiting[0];
-    e.answer([i.id], yes);
-    e.picked = [];
-    if (next && next.id !== i.id) {
-      e.picked = [next.id];
-      e.look = { ids: [next.id], n: (e.look?.n ?? 0) + 1 };
-    }
+    if (!now) return go(0);
+    e.answer([now.id], yes, true);
   }
   const nowDoubts = $derived((now && e.doubts.get(now.id)) ?? []);
   const meant = $derived(nowDoubts.find((d) => d.meant)?.meant);
@@ -144,9 +137,9 @@
           <button class="small primary" onclick={() => answer(true)}>Adopt (A)</button><button class="small" onclick={() => answer(false)}>Reject (R)</button>
         {/if}
         <span class="grow"></span>
-        {#if sure.length}<button class="small" title="Those with nothing doubtful about them" onclick={() => { e.answer(sure.map((i) => i.id), true); e.picked = []; }}>Adopt {sure.length === e.waiting.length ? `all ${sure.length}` : `the ${sure.length} unflagged`}</button>{/if}
-        {#if everywhere.length > sure.length}<button class="small" title="Those with nothing flagged, on every sheet of the project" onclick={() => { e.answer(everywhere.map((i) => i.id), true); e.picked = []; }}>Adopt {everywhere.length} on every sheet</button>{/if}
-        <button class="small" onclick={() => { e.answer(e.waiting.map((i) => i.id), false); e.picked = []; }}>Reject {e.waiting.length === sure.length ? "all" : "the rest"}</button>
+        {#if sure.length}<button class="small" title="Those with nothing doubtful about them" onclick={() => e.answer(sure.map((i) => i.id), true, true)}>Adopt {sure.length === e.waiting.length ? `all ${sure.length}` : `the ${sure.length} unflagged`}</button>{/if}
+        {#if everywhere.length > sure.length}<button class="small" title="Those with nothing flagged, on every sheet of the project" onclick={() => e.answer(everywhere.map((i) => i.id), true, true)}>Adopt {everywhere.length} on every sheet</button>{/if}
+        <button class="small" onclick={() => e.answer(e.waiting.map((i) => i.id), false, true)}>Reject {e.waiting.length === sure.length ? "all" : "the rest"}</button>
       </div>
     {/if}
   </div>
