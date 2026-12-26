@@ -11,6 +11,7 @@ import { cableTotals, computeRuns, containmentTotals, loopTotals, orderBySheet }
 import { type ConfigFile, givenKey, isLocal, newKey, sameKey, trustedOrigin } from "./access";
 import type { AssetSource } from "./assets";
 import { type Library, type Storage, slug } from "./storage";
+import type { Updates } from "./updates";
 
 export interface AppOptions {
   storage: Storage;
@@ -26,10 +27,13 @@ export interface AppOptions {
   quit?: () => void;
   /** Show a folder on this computer. */
   reveal?: (path: string) => void;
+  /** Whether a newer Riser is out. */
+  updates?: () => Updates;
 }
 type Env = { Bindings: { address?: string } };
 const body = async (c: { req: { json(): Promise<unknown> } }): Promise<Record<string, unknown>> => ((await c.req.json()) ?? {}) as Record<string, unknown>;
 const MAX_PDF = 300 * 1024 * 1024;
+const MAX_FILE = 1024 * 1024 * 1024 + 64 * 1024 * 1024;
 
 export function createApp(o: AppOptions) {
   const app = new Hono<Env>();
@@ -70,6 +74,7 @@ export function createApp(o: AppOptions) {
   };
 
   app.get("/api/health", (c) => c.json({ ok: true, app: "riser", version: o.version }));
+  app.get("/api/updates", (c) => c.json(o.updates?.() ?? { any: null, full: null }));
   // A browser on the network gives the key once.
   let tries = 0;
   setInterval(() => (tries = 0), 60_000).unref?.();
@@ -134,11 +139,29 @@ export function createApp(o: AppOptions) {
     c.header("etag", `"${version}"`);
     return c.json({ ok: true, version });
   });
+  // A project kept as one file (.riser): sent from anywhere, made a project here under its own name.
+  app.post("/api/projects/upload", async (c) => {
+    if (Number(c.req.header("content-length") ?? 0) > MAX_FILE) throw new RiserError("That file is over 1 GB: copy the project's folder instead", 413);
+    const name = (c.req.query("name") ?? "Project.riser").replace(/[\\/:*?"<>|\u0000-\u001f]+/g, "-").slice(0, 200);
+    return c.json({ id: await storage.unpack(name, new Uint8Array(await c.req.arrayBuffer())) }, 201);
+  });
+  app.get("/api/projects/:id/file", async (c) => {
+    const { name, bytes } = await storage.pack(c.req.param("id"));
+    return new Response(bytes as Uint8Array<ArrayBuffer>, { headers: { "content-type": "application/zip", "content-disposition": `attachment; filename="${name}"`, "cache-control": "no-store" } });
+  });
+  // Its backups: the copies by date, and one made into a new project under a name.
+  app.get("/api/projects/:id/backups", async (c) => c.json(await storage.backups(c.req.param("id"))));
+  app.post("/api/projects/:id/backups/restore", async (c) => {
+    const { file, name } = await body(c);
+    return c.json({ id: await storage.restoreBackup(c.req.param("id"), String(file ?? ""), String(name ?? "")) }, 201);
+  });
   app.post("/api/projects/:id/duplicate", async (c) => c.json({ id: await storage.duplicate(c.req.param("id"), String((await body(c)).name ?? "")) }, 201));
   app.delete("/api/projects/:id", async (c) => {
     await storage.remove(c.req.param("id"));
     return c.json({ ok: true });
   });
+  app.get("/api/deleted", async (c) => c.json(await storage.deleted()));
+  app.post("/api/deleted/restore", async (c) => c.json({ id: await storage.restore(String((await body(c)).id ?? "")) }));
   app.post("/api/projects/:id/reveal", (c) => {
     ownComputer(c);
     o.reveal?.(storage.folder(c.req.param("id")));
@@ -180,6 +203,18 @@ export function createApp(o: AppOptions) {
     const bytes = new Uint8Array(await c.req.arrayBuffer());
     if (bytes[0] !== 0xff || bytes[1] !== 0xd8) throw new RiserError("A page's picture has to be a JPEG", 422);
     await Bun.write(storage.pageImage(c.req.param("id"), c.req.param("file"), Number(c.req.param("page"))), bytes);
+    return c.json({ ok: true });
+  });
+
+  // A small picture of a page, for the list of projects: made by the first page to want it.
+  app.get("/api/projects/:id/drawings/:file/thumb/:page", (c) => {
+    const f = storage.thumb(c.req.param("id"), c.req.param("file"), Number(c.req.param("page")));
+    return existsSync(f) ? new Response(Bun.file(f), { headers: { "content-type": "image/jpeg", "cache-control": "private, max-age=31536000, immutable" } }) : c.json({ error: "Not made yet" }, 404);
+  });
+  app.put("/api/projects/:id/drawings/:file/thumb/:page", async (c) => {
+    const bytes = new Uint8Array(await c.req.arrayBuffer());
+    if (bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes.length > 500_000) throw new RiserError("A page's picture has to be a small JPEG", 422);
+    await Bun.write(storage.thumb(c.req.param("id"), c.req.param("file"), Number(c.req.param("page"))), bytes);
     return c.json({ ok: true });
   });
 

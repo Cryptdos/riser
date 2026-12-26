@@ -22,7 +22,7 @@ export const strokes = (v: { x: number; y: number; turn: number }) =>
     return [v.x + p[0], v.y + p[1], v.x + q[0], v.y + q[1]] as const;
   });
 
-function draw(page: PDFPage, font: Awaited<ReturnType<PDFDocument["embedFont"]>>, opts: { rotate?: number; text?: boolean; rev?: string; shift?: number; gone?: string }) {
+function draw(page: PDFPage, font: Awaited<ReturnType<PDFDocument["embedFont"]>>, opts: { rotate?: number; text?: boolean; rev?: string; shift?: number; gone?: string; tags?: Record<string, string> }) {
   // On a page turned 90° the content is written sideways, so it's upright as viewed.
   const at = (x: number, y: number) => (opts.rotate === 90 ? { x: y, y: x } : { x, y: H - y });
   const line = (x0: number, y0: number, x1: number, y1: number, t = 1) => page.drawLine({ start: at(x0, y0), end: at(x1, y1), thickness: t, color: rgb(0, 0, 0) });
@@ -31,7 +31,7 @@ function draw(page: PDFPage, font: Awaited<ReturnType<PDFDocument["embedFont"]>>
     if (v.tag && v.tag === opts.gone) continue;
     const dx = v.tag === "VAV-01-002" ? (opts.shift ?? 0) : 0;
     for (const s of strokes({ ...v, x: v.x + dx })) line(...s);
-    if (v.tag) text(v.tag, v.x + dx - 22, v.y - 26);
+    if (v.tag) text(opts.tags?.[v.tag] ?? v.tag, v.x + dx - 22, v.y - 26);
   }
   for (const [a, b, c, d] of [[-25, -12, 25, -12], [25, -12, 25, 12], [25, 12, -25, 12], [-25, 12, -25, -12]] as const) line(OUTSTATION.x + a, OUTSTATION.y + b, OUTSTATION.x + c, OUTSTATION.y + d);
   text(OUTSTATION.tag, OUTSTATION.x - 18, OUTSTATION.y + 3);
@@ -51,7 +51,8 @@ function draw(page: PDFPage, font: Awaited<ReturnType<PDFDocument["embedFont"]>>
   text(opts.rev ?? "P1", 1100, 664, 9);
   text("Scale: 1:50 @ A1", 975, 700);
 }
-export async function sheet(opts: { rotate?: number; text?: boolean; pages?: number; rev?: string; shift?: number; gone?: string } = {}): Promise<Uint8Array> {
+/** `tags` writes some of them wrongly: as drawings do. */
+export async function sheet(opts: { rotate?: number; text?: boolean; pages?: number; rev?: string; shift?: number; gone?: string; tags?: Record<string, string> } = {}): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
   const font = await doc.embedFont(StandardFonts.Helvetica);
   for (let i = 0; i < (opts.pages ?? 1); i++) {

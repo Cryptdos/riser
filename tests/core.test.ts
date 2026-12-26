@@ -3,14 +3,16 @@ import { describe, expect, test } from "bun:test";
 import { checks } from "../src/core/checks";
 import { toCsv } from "../src/core/csv";
 import { bySheet, estimate, orderCsv, quoted } from "../src/core/estimate";
-import { adopt, cutOff, mergeSuggestions, revise, suggest } from "../src/core/link";
+import { adopt, cutOff, mergeSuggestions, revise, suggest, takenBy } from "../src/core/link";
 import { crop, findSimilar, reshaped } from "../src/core/match";
 import { type Item, type Project, checkProject, newProject, newType, tidyLoops } from "../src/core/model";
 import { ferruleCsv, pointRows } from "../src/core/points";
 import { shareOut } from "../src/core/containment";
 import { cableTotals, computeRuns, lengthOf, loopTotals, orderBySheet, routeLengths } from "../src/core/runs";
 import { type Word, families, legendName, patternTest, readTitleBlock, splitLine } from "../src/core/text";
-import { VAVS, raster } from "./sheet";
+import { VAVS, raster } from "./sheet"
+import { doubts, freeTags, meantTag, oneOut, printedOf, retag, retype } from "../src/core/tags";
+import { ordered, patternOf, plan, renumber, tagFor } from "../src/core/renumber";
 
 const word = (text: string, x: number, y: number, w = 40, h = 8): Word => ({ text, box: { x, y, w, h } });
 const item = (typeId: string, sheetId: string, tag: string, x: number, y: number, more: Partial<Item> = {}): Item => ({ id: `i-${tag}`, typeId, sheetId, x, y, w: 20, h: 10, tag, status: "adopted", source: "tag", note: "", ...more });
@@ -109,9 +111,111 @@ describe("suggestions", () => {
     for (const i of p.items) if (i.typeId === "dev") i.tagAt = { x: i.x - 20, y: i.y - 20, w: 40, h: 8 };
     p.items.push(item("os", "s1", "FCU-1-SAT", 220, 200, { added: true, from: { r: "i-FCU-1" } }));
     const r = revise(p, p.sheets[0]!, [word("FCU-1", 230, 180), word("FCU-3", 600, 600)]);
-    expect(r).toEqual({ moved: 1, gone: 1, fresh: 1 });
+    expect(r).toEqual({ moved: 1, gone: 1, fresh: 1, renamed: 0 });
     const by = (t: string) => p.items.find((i) => i.tag === t)!;
     expect([by("FCU-1").x, by("FCU-1-SAT").x, by("FCU-2").flags, by("FCU-3").status]).toEqual([250, 270, ["gone"], "suggested"]);
+  });
+});
+
+describe("drawings with mistakes in them", () => {
+  const box = { x: 0, y: 0, w: 1, h: 1 };
+  /** Six VAVs in two rows, whatever their tags read, and a symbol found over each. */
+  const messy = (tags: string[]) => {
+    const p = newProject("Messy");
+    p.sheets.push({ id: "s1", fileId: "f", page: 1, w: 2000, h: 900, number: "EX-1", title: "Level 1", rev: "P1", exclude: [], history: [] });
+    const v = newType({ id: "v", name: "VAV box", code: "VAV", pattern: "VAV-*", examples: [{ sheetId: "s1", box }] });
+    p.types.push(v);
+    const words = tags.flatMap((t, n) => (t ? [word(t, 100 + 150 * n, 85)] : []));
+    const found = tags.map((_, n) => ({ x: 100 + 150 * n, y: 100, w: 40, h: 20, score: 0.95 }));
+    const look = () => mergeSuggestions(p, "v", "s1", suggest(v, p.sheets[0]!, words, found));
+    look();
+    const at = (n: number) => p.items.find((i) => Math.abs(i.x - 120 - 150 * n) < 2)!;
+    return { p, v, words, found, look, at };
+  };
+  const says = (p: Project, i: Item) => (doubts(p).get(i.id) ?? []).map((d) => [d.kind, d.meant]);
+
+  test("what a misspelt tag was meant to be", () => {
+    const v = { pattern: "VAV-*" };
+    const m = (s: string) => meantTag(s, v, "VAV-99-999");
+    expect(["VAB-01-003", "VVA-01-003", "VAV-O1-003", "VAV 01-003", "VAV01-003", "VAV/01/003", "vav-01-003", "VAV-01-3", "VAV-01-0003", "VA-01-003"].map(m)).toEqual(Array(10).fill("VAV-01-003"));
+    expect(["FCU-01-003", "VAV-01-003", "VAV", "VAV-PLANT", "VAV-01-003A", "NOTE 3"].map(m)).toEqual(Array(6).fill(undefined));
+    expect([oneOut("VAV", "VAV"), oneOut("VAV", "VBB"), oneOut("FCU", "FUC")]).toEqual([false, false, true]);
+  });
+  test("every one is taken off whatever its tag reads, and what's doubtful is said", () => {
+    const { p, at } = messy(["VAV-01-001", "VAV-01-002", "VAB-01-003", "VAV-01-002", "VAV-02-005", "", "VAV-O1-007", "VAV-01-008", "VAV-01-009"]);
+    expect(p.items.length).toBe(9);
+    expect(p.items.map((i) => i.tag).sort()).toEqual(["", "VAB-01-003", "VAV-01-001", "VAV-01-002", "VAV-01-002", "VAV-01-008", "VAV-01-009", "VAV-02-005", "VAV-O1-007"]);
+    expect([0, 1, 2, 3, 4, 5, 6, 7].map((n) => says(p, at(n)))).toEqual([[], [["duplicate", "VAV-01-003"]], [["odd", "VAV-01-003"]], [["duplicate", "VAV-01-003"]], [["floor", "VAV-01-005"]], [["no-tag", undefined]], [["odd", "VAV-01-007"]], []]);
+  });
+  test("tags in pieces are read as one", () => {
+    const v = newType({ id: "v", code: "VAV", pattern: "VAV-*" });
+    const { p } = job();
+    const s = suggest(v, p.sheets[0]!, [word("VAV-01-001", 0, 0), word("VAV-01-002", 0, 50), word("VAV-01-003", 0, 90), word("VAV", 0, 200, 18), word("01-004", 21, 200, 26)]);
+    expect(s.map((i) => i.tag)).toEqual(["VAV-01-001", "VAV-01-002", "VAV-01-003", "VAV 01-004"]);
+    expect(s[3]!.w).toBe(47);
+  });
+  test("another family a letter away is left alone", () => {
+    const v = newType({ id: "v", code: "VAV", pattern: "VAV-*" });
+    const { p } = job();
+    const words = ["VAV-01-001", "VAV-01-002", "VAV-01-003", "CAV-01-001", "VAX-01-001", "VAX-01-002"].map((t, n) => word(t, 0, n * 50));
+    expect(suggest(v, p.sheets[0]!, words, undefined, takenBy(p, v)).length).toBe(3);
+  });
+  test("a corrected tag keeps the drawing's, and stands through another search, answered or not", () => {
+    const { p, look, at } = messy(["VAV-01-001", "VAV-01-002", "VAV-01-002", "VAV-01-004", ""]);
+    retag(p, at(2), "VAV-01-003");
+    retag(p, at(4), "VAV-01-005");
+    expect([at(2).printed, printedOf(at(2)), at(4).printed]).toEqual(["VAV-01-002", "VAV-01-002", ""]);
+    expect(doubts(p).size).toBe(0);
+    expect(look()).toEqual({ added: 3, kept: 2 });
+    expect([p.items.length, at(2).tag, at(4).tag]).toEqual([5, "VAV-01-003", "VAV-01-005"]);
+    adopt(p, p.items);
+    expect(look()).toEqual({ added: 0, kept: 5 });
+    expect(at(2)).toMatchObject({ tag: "VAV-01-003", printed: "VAV-01-002", status: "adopted" });
+    // Put back as drawn, it's no longer a correction.
+    retag(p, at(2), "VAV-01-002");
+    expect(at(2).printed).toBeUndefined();
+  });
+  test("two with one tag each keep their own answer", () => {
+    const { p, look, at } = messy(["VAV-01-001", "VAV-01-001", "VAV-01-003"]);
+    at(1).status = "adopted";
+    p.items.reverse();
+    look();
+    expect([p.items.length, at(0).status, at(1).status]).toEqual([3, "suggested", "adopted"]);
+  });
+  test("one said to be another type isn't found again as the first", () => {
+    const { p, look, at } = messy(["VAV-01-001", "VAV-01-002"]);
+    p.types.push(newType({ id: "f", name: "Fan coil", code: "FCU", pattern: "FCU-*" }));
+    adopt(p, p.items);
+    retype(at(1), "f");
+    expect(look()).toEqual({ added: 0, kept: 2 });
+    expect([p.items.length, at(1).typeId, at(1).was]).toEqual([2, "f", "v"]);
+  });
+  test("a correction survives a new revision, and ends when the designer makes it too", () => {
+    const { p, words, at } = messy(["VAV-01-001", "VAB-01-002", "VAV-01-001", "VAV-01-004", "", "VAV-01-006"]);
+    adopt(p, p.items);
+    retag(p, at(1), "VAV-01-002");
+    retag(p, at(2), "VAV-01-003");
+    p.items.push(item("os", "s1", "VAV-01-006-SAT", 0, 0, { id: "sat", added: true, typeId: "v", from: { r: at(5).id } }));
+    const next = [word("VAV-01-001", 100, 85), word("VAB-01-002", 250, 85), word("VAV-01-003", 400, 85), word("VAV-01-004", 560, 85), word("VAV-01-005", 700, 85), word("VAV-01-016", 850, 85)];
+    expect(words.length).toBe(5);
+    expect(revise(p, p.sheets[0]!, next)).toEqual({ moved: 1, gone: 0, fresh: 0, renamed: 2 });
+    const all = p.items.filter((i) => !i.added).sort((a, b) => a.x - b.x);
+    expect(all.map((i) => [i.tag, i.printed, i.flags?.at(-1)])).toEqual([["VAV-01-001", undefined, undefined], ["VAV-01-002", "VAB-01-002", undefined], ["VAV-01-003", undefined, undefined], ["VAV-01-004", undefined, "check-position"], ["VAV-01-005", undefined, "renumbered"], ["VAV-01-016", undefined, "renumbered"]]);
+    expect(p.items.find((i) => i.id === "sat")!.tag).toBe("VAV-01-016-SAT");
+  });
+  test("what's added to a device is renamed with it, and free numbers are offered", () => {
+    const { p } = job();
+    p.items.push(item("os", "s1", "FCU-1-SAT", 0, 0, { added: true, from: { r: "i-FCU-1" } }), item("dev", "s1", "FCU-5", 0, 0));
+    expect(freeTags(p, p.items[1]!, 4)).toEqual(["FCU-3", "FCU-4", "FCU-6", "FCU-7"]);
+    retag(p, p.items[1]!, "FCU-3");
+    expect(p.items.some((i) => i.tag === "FCU-3-SAT")).toBe(true);
+  });
+  test("Check offers the fix, and lists what was corrected", () => {
+    const { p, at } = messy(["VAV-01-001", "VAV-01-002", "VAB-01-003", "VAV-01-004"]);
+    adopt(p, p.items);
+    expect(checks(p).find((c) => c.fix)).toMatchObject({ text: "The drawing reads VAB-01-003, not like the others. Probably VAV-01-003", fix: { id: at(2).id, tag: "VAV-01-003" } });
+    retag(p, at(2), "VAV-01-003");
+    expect(checks(p).filter((c) => c.about === "Takeoff" && /VAB/.test(c.text)).map((c) => c.text)).toEqual(["1 tag corrected from what the drawing says: VAB-01-003 is VAV-01-003"]);
   });
 });
 
@@ -389,5 +493,39 @@ describe("pages", () => {
     const [a4, a1] = [{ w: 595, h: 842 }, { w: 2384, h: 1684 }];
     expect(drawingPages([a4, a4, a1, a1, a4])).toEqual([3, 4]);
     expect(drawingPages([a1, a1])).toEqual([1, 2]);
+  });
+});
+
+describe("renumbering", () => {
+  /** Six VAVs in two rows on one sheet, two more on the next, tagged badly. */
+  const job = () => {
+    const p = newProject("Renumber");
+    for (const id of ["s1", "s2"]) p.sheets.push({ id, fileId: "f", page: 1, w: 2000, h: 1000, number: id, title: id, rev: "P1", exclude: [], history: [] });
+    p.types.push(newType({ id: "v", name: "VAV box", code: "VAV", pattern: "VAV-*" }));
+    const at: [string, number, number, string][] = [["s1", 900, 205, "VAV-04-07"], ["s1", 100, 200, "VAV-04-01"], ["s1", 500, 190, "VAB-04-03"], ["s1", 120, 600, ""], ["s1", 520, 610, "VAV-04-02"], ["s1", 880, 590, "VAV-04-02"], ["s2", 300, 300, "VAV-05-01"], ["s2", 100, 300, "VAV-05-02"]];
+    at.forEach(([sheetId, x, y, tag], n) => p.items.push({ id: `i${n}`, typeId: "v", sheetId, x, y, w: 30, h: 20, tag, status: "adopted", source: "tag", note: "", ...(tag ? { tagAt: { x, y: y + 20, w: 40, h: 8 } } : { flags: ["no-tag"] }) }));
+    return p;
+  };
+  test("a pattern's number padded, and the pattern the tags suggest", () => {
+    expect([tagFor("VAV-04-###", 7), tagFor("VAV-04-#", 12), tagFor("FCU-", 3)]).toEqual(["VAV-04-007", "VAV-04-12", "FCU-3"]);
+    expect([patternOf(["VAV-04-01", "VAV-04-02", "VAB-04-003"]), patternOf([], "FCU"), patternOf(["EF1", "EF2"])]).toEqual(["VAV-04-##", "FCU-##", "EF##"]);
+  });
+  test("in reading order: rows top to bottom, each left to right, a sheet at a time", () => {
+    const p = job();
+    expect(ordered(p, p.items, "rows").map((i) => i.id)).toEqual(["i1", "i2", "i0", "i3", "i4", "i5", "i7", "i6"]);
+    expect(ordered(p, p.items.filter((i) => i.sheetId === "s1"), "columns").map((i) => i.id)).toEqual(["i1", "i3", "i2", "i4", "i0", "i5"]);
+  });
+  test("every change shown first, a clash with one not renumbered said, and what the drawing says kept", () => {
+    const p = job();
+    const ids = p.items.filter((i) => i.sheetId === "s1").map((i) => i.id);
+    const changes = plan(p, { ids, pattern: "VAV-04-###", start: 1, step: 1, order: "rows" });
+    expect(changes.map((c) => [c.from, c.to])).toEqual([["VAV-04-01", "VAV-04-001"], ["VAB-04-03", "VAV-04-002"], ["VAV-04-07", "VAV-04-003"], ["", "VAV-04-004"], ["VAV-04-02", "VAV-04-005"], ["VAV-04-02", "VAV-04-006"]]);
+    expect(plan(p, { ids, pattern: "VAV-05-##", start: 1, step: 1, order: "rows" })[0]!.clash).toContain("s2");
+    expect(plan(p, { ids: ["i1"], pattern: "VAV-04-##", start: 1, step: 1, order: "rows" })).toEqual([]);
+    renumber(p, changes);
+    const i = (id: string) => p.items.find((x) => x.id === id)!;
+    expect([i("i2").tag, printedOf(i("i2")), i("i3").tag, i("i3").flags ?? []]).toEqual(["VAV-04-002", "VAB-04-03", "VAV-04-004", []]);
+    // Those renumbered are doubted no more; the next sheet's, two figures where these have three, are.
+    expect([...doubts(p).keys()].map((id) => i(id).sheetId)).toEqual(["s2", "s2"]);
   });
 });

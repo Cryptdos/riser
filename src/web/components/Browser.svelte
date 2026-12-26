@@ -2,7 +2,8 @@
   /** The floating browser over the left of the drawing, as Ferrule's: the project's sheets, and what's being taken off. */
   import type { Editor } from "../editor.svelte";
   import { newType, sheetName } from "../../core/model";
-  import { type Family, families, patternTest } from "../../core/text";
+  import { type Family, families, isGeneric, patternTest } from "../../core/text";
+  import { oneOut } from "../../core/tags";
   import { sheetText } from "../pdf";
   import { places } from "../ui.svelte";
   import Icon from "./Icon.svelte";
@@ -12,6 +13,17 @@
   const kept = (places.get("browser") as unknown as { shut?: string[]; away?: boolean }) ?? {};
   let shut = $state.raw(new Set<string>(kept.shut));
   let away = $state(!!kept.away);
+  let find = $state("");
+  let open = $state.raw(new Set<string>());
+  const look = (id: string) => {
+    const next = new Set(open);
+    if (!next.delete(id)) next.add(id);
+    open = next;
+  };
+  const words = $derived(find.trim().toLowerCase());
+  const sheets = $derived(p.sheets.map((s, i) => ({ s, i })).filter(({ s }) => !words || `${s.number} ${s.title} ${s.rev}`.toLowerCase().includes(words)));
+  /** What's on a sheet, a line to a type. */
+  const on = (id: string) => p.types.flatMap((t) => { const mine = p.items.filter((i) => i.sheetId === id && i.typeId === t.id && i.status !== "rejected"); return mine.length ? [{ t, n: mine.filter((i) => i.status === "adopted").length, wait: mine.filter((i) => i.status === "suggested").length }] : []; });
   $effect(() => {
     places.set("browser", { shut: [...shut], away } as never);
     width = away ? 0 : 256;
@@ -48,6 +60,8 @@
     }, () => {});
   });
   const fresh = $derived(found.list.filter((f) => !p.types.some((t) => t.pattern.split(",").some((x) => x.trim() === f.pattern) || patternTest(t.pattern)(f.sample[0] ?? ""))));
+  /** A type its code is a letter away from: probably that, misspelt. */
+  const likely = (f: Family) => (isGeneric(f.pattern) ? undefined : p.types.find((t) => t.code.length >= 3 && oneOut(f.code.toUpperCase(), t.code.toUpperCase())));
   function add(kind: "device" | "panel" | "riser") {
     const t = newType({ kind, name: kind === "device" ? "New device" : kind === "panel" ? "BMS outstation" : "Riser", code: kind === "device" ? "" : kind === "panel" ? "OS" : "RISER" }, p.types);
     e.edit((p) => p.types.push(t));
@@ -74,15 +88,20 @@
     <div class="body">
       {@render sec("sheets", "Sheets", p.sheets.length)}
       {#if !shut.has("sheets")}
+        {#if p.sheets.length > 5}<input class="find" type="search" placeholder="Find a sheet…" aria-label="Find a sheet" bind:value={find} />{/if}
         <div class="sheets">
-          {#each p.sheets as s, i (s.id)}
+          {#each sheets as { s, i } (s.id)}
             {@const c = counts.get(s.id)}
+            <div class="pair" class:on={s.id === e.sheetId}><button class="quiet tri" aria-expanded={open.has(s.id)} aria-label="What's on {sheetName(s)}" title="Show what's on it" onclick={() => look(s.id)}>{open.has(s.id) ? "▾" : "▸"}</button>
             <button class="srow" class:on={s.id === e.sheetId} title="{sheetName(s)}{s.title ? `, ${s.title}` : ''}{s.rev ? `, rev ${s.rev}` : ''}" onclick={() => e.pick({ sheet: s.id, ...(e.typeId ? { type: e.typeId } : {}) })}>
               <span class="n no">{i + 1}</span><span class="grow cut">{s.title || sheetName(s)}</span>
               {#if s.scale?.source !== "measured"}<span class="pill wait" title={s.scale ? "Its scale is only as stated" : "No scale yet"}>{s.scale ? "scale?" : "no scale"}</span>{/if}
               {#if c?.wait}<span class="pill wait" title="To review">{c.wait}?</span>{/if}<span class="n">{c?.on ?? 0}</span>
-            </button>
-          {/each}
+            </button></div>
+            {#if open.has(s.id)}
+              {#each on(s.id) as x (x.t.id)}<button class="srow what" onclick={() => e.pick({ sheet: s.id, type: x.t.id })}><span class="dot" style:background={x.t.colour}></span><span class="grow cut">{x.t.name || x.t.code}</span>{#if x.wait}<span class="pill wait" title="To review">{x.wait}?</span>{/if}<span class="n">{x.n}</span></button>{:else}<p class="muted what">Nothing taken off yet</p>{/each}
+            {/if}
+          {:else}<p class="muted what">No sheet's called that</p>{/each}
           <button class="srow add" disabled={!!e.busy} onclick={onadd}>+ Sheets from PDFs…</button>
         </div>
       {/if}
@@ -103,7 +122,8 @@
         {@render sec("tags", "Tags on this sheet", fresh.length)}
         {#if !shut.has("tags")}
           {#each fresh as f (f.pattern)}
-            <button class="srow" disabled={!!e.busy} title="Such as {f.sample.join(', ')}" onclick={() => { e.tab = "takeoff"; void e.takeOff(f); }}><span class="grow cut">{f.pattern}</span><span class="n">{f.count}</span><span class="go">Take off</span></button>
+            {@const as = likely(f)}
+            <div class="pair"><button class="srow" disabled={!!e.busy} title="Such as {f.sample.join(', ')}" onclick={() => { e.tab = "takeoff"; void e.takeOff(f); }}><span class="grow cut">{f.pattern}</span><span class="n">{f.count}</span><span class="go">Take off</span></button>{#if as}<button class="quiet small go" disabled={!!e.busy} title="Take them off as {as.name || as.code}, misspelt on the drawing" onclick={() => { e.tab = "takeoff"; void e.takeOff(f, as.id); }}>as {as.code}</button>{/if}</div>
           {/each}
         {/if}
       {:else if found.key && !found.words}
@@ -128,6 +148,12 @@
   .sec .n { color: var(--text-3); }
   .sec:hover { background: var(--hover); }
   .sheets { max-height: 34vh; overflow: auto; }
+  .find { display: block; width: calc(100% - 16px); margin: 0 8px 5px; padding: 2px 6px; font-size: 12.5px; }
+  .tri { flex: none; width: 18px; padding: 2px 0 2px 5px; font-size: 11px; color: var(--text-3); }
+  .tri + .srow { padding-left: 2px; }
+  .tri + .srow.on { box-shadow: none; }
+  .sheets .pair.on { box-shadow: inset 3px 0 0 var(--accent); }
+  .what { padding: 2px 8px 2px 42px; margin: 0; font-size: 12.5px; }
   .no { min-width: 16px; text-align: right; }
   .add { color: var(--accent); padding-left: 30px; }
   .pair { display: flex; align-items: center; }

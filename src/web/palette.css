@@ -1,4 +1,5 @@
-/* Ferrule's palette, so the two read as a pair: its names, and a set of values for each theme. */
+/* Ferrule's palette, so the two read as a pair: its names, and a set of values for each theme. lit, violet and cyan are
+   Ferrule's fourth to sixth tones (a mark, an analogue output, universal IO); guide is for snap guides over the sheet. */
 :root,
 html[data-theme="light"] {
   color-scheme: light;
@@ -24,6 +25,13 @@ html[data-theme="light"] {
   --warn-bg: #fff4e0;
   --good: #1d7a35;
   --good-bg: #e4f3e6;
+  --lit: #6b5400;
+  --lit-bg: #fff3c4;
+  --violet: #6a2b8f;
+  --violet-bg: #f3e8fa;
+  --cyan: #007189;
+  --cyan-bg: #e0f3f7;
+  --guide: #e0368c;
   --tip: #222633;
   --on-tip: #ffffff;
   --shadow: rgba(0, 0, 0, 0.16);
@@ -53,6 +61,13 @@ html[data-theme="dark"] {
   --warn-bg: #352a05;
   --good: #73c991;
   --good-bg: color-mix(in srgb, #73c991 16%, #252526);
+  --lit: #dcdcaa;
+  --lit-bg: color-mix(in srgb, #dcdcaa 16%, #252526);
+  --violet: #c586c0;
+  --violet-bg: color-mix(in srgb, #c586c0 12%, #252526);
+  --cyan: #29c5e6;
+  --cyan-bg: color-mix(in srgb, #29c5e6 12%, #252526);
+  --guide: #ff74ba;
   --tip: #252526;
   --on-tip: #cccccc;
   --shadow: rgba(0, 0, 0, 0.6);
@@ -82,6 +97,13 @@ html[data-theme="solarized-light"] {
   --warn-bg: color-mix(in srgb, #cb4b16 12%, #fdf6e3);
   --good: #859900;
   --good-bg: color-mix(in srgb, #859900 14%, #fdf6e3);
+  --lit: #b58900;
+  --lit-bg: color-mix(in srgb, #b58900 16%, #fdf6e3);
+  --violet: #6c71c4;
+  --violet-bg: color-mix(in srgb, #6c71c4 14%, #fdf6e3);
+  --cyan: #2aa198;
+  --cyan-bg: color-mix(in srgb, #2aa198 14%, #fdf6e3);
+  --guide: #d33682;
   --tip: #073642;
   --on-tip: #eee8d5;
   --shadow: rgba(0, 43, 54, 0.18);
@@ -110,6 +132,13 @@ html[data-theme="solarized-dark"] {
   --warn-bg: color-mix(in srgb, #b58900 20%, #073642);
   --good: #859900;
   --good-bg: color-mix(in srgb, #859900 20%, #073642);
+  --lit: #b58900;
+  --lit-bg: color-mix(in srgb, #b58900 22%, #073642);
+  --violet: #6c71c4;
+  --violet-bg: color-mix(in srgb, #6c71c4 22%, #073642);
+  --cyan: #2aa198;
+  --cyan-bg: color-mix(in srgb, #2aa198 22%, #073642);
+  --guide: #d33682;
   --tip: #002b36;
   --on-tip: #eee8d5;
   --shadow: rgba(0, 0, 0, 0.5);

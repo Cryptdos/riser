@@ -1,6 +1,7 @@
 /** What's worth a look before a bid goes out. It reports; it changes nothing. */
 import { type Company, type Project, adopted, coresOf, ratioOf, shareOf, sheetName, shortScale } from "./model";
 import { computeRuns, loopTotals } from "./runs";
+import { corrected, doubts } from "./tags";
 import { estimate } from "./estimate";
 
 /** What it's about, as Check lists it. */
@@ -11,6 +12,8 @@ export interface Check {
   text: string;
   itemIds?: string[];
   sheetId?: string;
+  /** What one item's tag was probably meant to be. */
+  fix?: { id: string; tag: string };
   tab?: "drawings" | "takeoff" | "runs" | "points" | "estimate" | "bid";
 }
 
@@ -20,7 +23,6 @@ export function checks(p: Project, company?: Company): Check[] {
   const out: Check[] = [];
   const items = adopted(p);
   const { runs, problems, apart } = computeRuns(p);
-  const types = new Map(p.types.map((t) => [t.id, t]));
   const waiting = p.items.filter((i) => i.status === "suggested");
   if (waiting.length) out.push({ about: "Takeoff", level: "stop", text: `${some(waiting.length, "suggestion")} not adopted or rejected yet, so not counted`, itemIds: waiting.map((i) => i.id) });
   for (const s of p.sheets) {
@@ -41,18 +43,28 @@ export function checks(p: Project, company?: Company): Check[] {
   }
   const open = p.sheets.filter((s) => !p.routes.some((r) => r.sheetId === s.id) && runs.some((r) => r.sheetId === s.id && !r.drawn));
   if (open.length) out.push({ about: "Runs", level: "note", text: `No containment drawn on ${open.length === 1 ? sheetName(open[0]!) : open.length === p.sheets.length ? "any sheet" : `${open.length} sheets`}: ${open.length === 1 ? "its" : "their"} cables are measured square to the building`, ...(open.length === 1 ? { sheetId: open[0]!.id } : {}) });
-  const seen = new Map<string, string[]>();
-  for (const i of items) if (types.get(i.typeId)!.kind !== "riser") seen.set(i.tag, [...(seen.get(i.tag) ?? []), i.id]);
-  for (const [tag, ids] of seen) if (ids.length > 1) out.push({ about: "Takeoff", level: "warn", text: `${tag} is on ${ids.length} items`, itemIds: ids });
-  const flagged = (f: string) => items.filter((i) => i.flags?.includes(f as never)).map((i) => i.id);
-  const gone = flagged("gone");
+  const doubtful = doubts(p);
+  const having = (k: string, all = items) => all.flatMap((i) => (doubtful.get(i.id) ?? []).filter((d) => d.kind === k).map((d) => ({ i, d })));
+  const gone = having("gone").map((x) => x.i.id);
   if (gone.length) out.push({ about: "Takeoff", level: "stop", text: `${some(gone.length, "item")} adopted earlier ${gone.length === 1 ? "isn't" : "aren't"} on the new revision`, itemIds: gone });
-  const moved = flagged("check-position");
+  const moved = having("check-position").map((x) => x.i.id);
   if (moved.length) out.push({ about: "Takeoff", level: "warn", text: `${some(moved.length, "item")} moved with the new revision: see ${moved.length === 1 ? "it's still on its symbol" : "they're still on their symbols"}`, itemIds: moved });
-  const untagged = flagged("no-tag");
-  if (untagged.length) out.push({ about: "Takeoff", level: "warn", text: `${some(untagged.length, "symbol")} on the drawing with no tag, numbered by Riser: worth asking the designer`, itemIds: untagged });
-  const bare = flagged("no-symbol");
+  const renamed = having("renumbered").map((x) => x.i.id);
+  if (renamed.length) out.push({ about: "Takeoff", level: "warn", text: `${some(renamed.length, "item")} tagged differently on the new revision`, itemIds: renamed });
+  const tags = new Map<string, string[]>();
+  for (const { i } of having("duplicate")) tags.set(i.tag, [...(tags.get(i.tag) ?? []), i.id]);
+  for (const [tag, ids] of tags) out.push({ about: "Takeoff", level: "warn", text: ids.length > 1 ? `${tag} is on ${ids.length} items: give one its own number, or leave out one drawn twice` : `${tag} is on another item too, still to review`, itemIds: ids });
+  for (const [k, one, more] of [["odd", "a tag that reads unlike the others", "tags that read unlike the others"], ["floor", "a tag numbered for somewhere else", "tags numbered for somewhere else"]] as const) {
+    const list = having(k);
+    if (list.length > 6) out.push({ about: "Takeoff", level: "warn", text: `${list.length} ${more}, such as ${list[0]!.i.tag}`, itemIds: list.map((x) => x.i.id) });
+    else for (const { i, d } of list) out.push({ about: "Takeoff", level: "warn", text: d.meant ? `${d.text}. Probably ${d.meant}` : `${i.tag} is ${one}`, itemIds: [i.id], ...(d.meant ? { fix: { id: i.id, tag: d.meant } } : {}) });
+  }
+  const bareTag = having("no-tag").map((x) => x.i.id);
+  if (bareTag.length) out.push({ about: "Takeoff", level: "warn", text: `${some(bareTag.length, "symbol")} on the drawing with no tag, numbered by Riser. Type over ${bareTag.length === 1 ? "its number if you know it" : "their numbers if you know them"}`, itemIds: bareTag });
+  const bare = having("no-symbol").map((x) => x.i.id);
   if (bare.length) out.push({ about: "Takeoff", level: "warn", text: `${some(bare.length, "tag")} with no symbol found beside ${bare.length === 1 ? "it" : "them"}`, itemIds: bare });
+  const changed = items.filter(corrected);
+  if (changed.length) out.push({ about: "Takeoff", level: "note", text: `${some(changed.length, "tag")} corrected from what the drawing says: ${changed.slice(0, 4).map((i) => `${i.printed} is ${i.tag}`).join(", ")}${changed.length > 4 ? "…" : ""}`, itemIds: changed.map((i) => i.id) });
   if (problems.length) out.push({ about: "Runs", level: "stop", text: problems.length === 1 ? problems[0]!.text : `${some(problems.length, "cable")} with nowhere to run to, such as ${problems[0]!.text}`, itemIds: problems.map((x) => x.itemId) });
   for (const l of loopTotals(runs)) {
     const c = p.cables.find((c) => c.id === l.cableId)!;

@@ -1,14 +1,15 @@
 <script lang="ts">
   /** What's picked, as a property grid: items, a run, a length of containment, a type, a line of the estimate, a sheet or the project. */
   import { type Editor, cableFrom } from "../editor.svelte";
-  import { type CableRule, type DeviceType, type Flag, LOOPS, type LoopKind, type Price, type Project, byTag, coresOf, newId, ratioOf, shareOf, sheetName, shortScale as short } from "../../core/model";
+  import { corrected, freeTags, printedOf, retype } from "../../core/tags";
+  import { type CableRule, type DeviceType, LOOPS, type LoopKind, type Price, type Project, byTag, coresOf, newId, ratioOf, shareOf, sheetName, shortScale as short } from "../../core/model";
   import { bySheet, estimate } from "../../core/estimate";
   import { CABLES, presetPoints, presetsFor } from "../../core/presets";
   import { loopTotals, resolver } from "../../core/runs";
   import { picture } from "../pdf";
   import { money, say } from "../ui.svelte";
   import FloatBox from "./FloatBox.svelte";
-  import PropGrid, { type PropRow } from "./PropGrid.svelte";
+  import PropGrid, { type CatAction, type Of, type PropRow } from "./PropGrid.svelte";
 
   let { e, top = 10, onclose }: { e: Editor; top?: number; onclose: () => void } = $props();
   const p = $derived(e.project);
@@ -40,9 +41,11 @@
     { key: "hours", cat, label: "Labour", kind: "number", unit: metre ? "h per 100 m" : `h ${per}`, value: x.hours, set: (v) => set("hours", v), why: "Hours to install, at the project's labour rate." },
     { key: "plant", cat, label: "Plant", kind: "number", unit: `£ ${per}`, value: x.plant, set: (v) => set("plant", v), why: "Hired plant, such as access equipment." },
     { key: "sub", cat, label: "Subcontract", kind: "number", unit: `£ ${per}`, value: x.sub, set: (v) => set("sub", v), why: "Work let to someone else." },
-    ...(metre ? [{ key: "waste", cat, label: "Wastage", kind: "number", unit: "%", value: x.waste, hint: String(p.rates.wastePct), set: (v) => set("waste", v), why: "Left empty, it's the project's own." } satisfies PropRow] : []),
-    { key: "markup", cat, label: "Profit", kind: "number", unit: "%", value: x.markup, hint: String(p.rates.markupPct), set: (v) => set("markup", v), why: "Left empty, it's the project's own." },
+    ...(metre ? [{ key: "waste", cat, label: "Wastage", kind: "number", unit: "%", value: x.waste, hint: String(p.rates.wastePct), set: (v) => set("waste", v), why: "Left empty, it's the project's own.", from: ownOr(x.waste, () => set("waste", undefined)) } satisfies PropRow] : []),
+    { key: "markup", cat, label: "Profit", kind: "number", unit: "%", value: x.markup, hint: String(p.rates.markupPct), set: (v) => set("markup", v), why: "Left empty, it's the project's own.", from: ownOr(x.markup, () => set("markup", undefined)) },
   ];
+  /** A rate of its own, or the project's. */
+  const ownOr = (v: number | undefined, reset: () => void) => (v === undefined ? { elsewhere: "the project's rates" } : { here: true, elsewhere: "the project's rates", reset });
   const put = (o: Price, k: keyof Price, v: number | undefined) => {
     if (v === undefined) delete o[k];
     else o[k] = v;
@@ -58,12 +61,6 @@
     { key: "cable", cat: "In it", label: "Cable", kind: "read", value: m(e.runs.runs.reduce((s, r) => s + (r.totalM ?? 0), 0)) },
   ];
 
-  const says: Record<Flag, string> = {
-    "no-tag": "The drawing gives this symbol no tag. Worth asking the designer whether it's in the job.",
-    "no-symbol": "No symbol was found beside this tag.",
-    gone: "It isn't on the new revision.",
-    "check-position": "Its tag moved with the new revision. See it's still on its symbol.",
-  };
   function itemRows(): PropRow[] {
     const R = resolver(p);
     const one = items.length === 1 ? items[0]! : undefined;
@@ -74,12 +71,24 @@
     const waits = items.some((i) => i.status === "suggested");
     const rows: PropRow[] = [];
     if (waits) rows.push({ key: "answer", cat: "Item", kind: "acts", acts: [{ label: one ? "Adopt" : `Adopt ${items.length}`, primary: true, run: () => e.answer(e.picked, true) }, { label: "Reject", run: () => { e.answer(e.picked, false); e.picked = []; } }] });
-    for (const f of one?.flags ?? []) {
-      rows.push({ key: `f-${f}`, cat: "Item", kind: "note", tone: "warn", value: says[f] });
-      if (one!.status === "adopted") rows.push({ key: `s-${f}`, cat: "Item", kind: "acts", acts: [{ label: "Settled", run: () => e.item(one!.id, (i) => (i.flags = i.flags?.filter((x) => x !== f))) }] });
+    for (const d of (one && e.doubts.get(one.id)) ?? []) {
+      rows.push({ key: `f-${d.kind}`, cat: "Item", kind: "note", tone: "warn", value: `${d.text}.` });
+      const acts: Extract<PropRow, { kind: "acts" }>["acts"] = [{ label: "It's right", title: "Looked at: don't say it again", run: () => e.right(one!.id, d.kind) }];
+      if (d.kind === "duplicate") acts.push({ label: "Drawn twice", title: "It's the same one: leave this one out of the count", run: () => { e.answer([one!.id], false); e.picked = []; } });
+      rows.push({ key: `s-${d.kind}`, cat: "Item", kind: "acts", acts });
     }
-    if (one) rows.push({ key: "tag", cat: "Item", label: "Tag", kind: "text", value: one.tag, set: (v) => v && e.item(one.id, (i) => { i.tag = v; delete i.autoTag; }) });
-    rows.push({ key: "type", cat: "Item", label: "Type", kind: "select", value: type?.id ?? "", mixed: !type, options: p.types.map((t) => ({ v: t.id, label: t.name || t.code })), set: (v) => each((i) => (i.typeId = v)) });
+    if (one) {
+      const printed = printedOf(one);
+      const meant = (e.doubts.get(one.id) ?? []).find((d) => d.meant);
+      rows.push({
+        key: "tag", cat: "Item", label: "Tag", kind: "text", value: one.tag, list: [...new Set([...(corrected(one) ? [printed] : []), ...(one.tag ? freeTags(p, one) : [])])],
+        ...(meant ? { suggested: { value: meant.meant!, why: meant.kind === "duplicate" ? "The next number not in use" : "What it was probably meant to be" }, warn: true } : {}),
+        why: "Type what it really is. What the drawing says is kept beside it, and it stays with this symbol on a new search or revision.", set: (v) => v && e.retag(one.id, v),
+      });
+      if (one.source !== "manual") rows.push({ key: "printed", cat: "Item", label: "Drawing says", kind: "read", value: printed || "No tag", why: "As it's printed on the drawing.", ...(corrected(one) ? { warn: true } : {}) });
+      if (corrected(one)) rows.push({ key: "back", cat: "Item", kind: "acts", acts: [{ label: `Back to ${printed}`, run: () => e.retag(one.id, printed) }] });
+    }
+    rows.push({ key: "type", cat: "Item", label: "Type", kind: "select", value: type?.id ?? "", mixed: !type, options: p.types.map((t) => ({ v: t.id, label: t.name || t.code })), set: (v) => each((i) => retype(i, v)), why: "Drawn or tagged as the wrong thing? Say what it really is.", ...(type ? { after: { label: "Open", title: `The ${type.name || type.code} type's properties`, run: () => e.pick({ type: type.id }) } } : {}) });
     if (one) {
       rows.push({ key: "status", cat: "Item", label: "Status", kind: "read", value: one.status === "suggested" ? "To review" : "Adopted" });
       rows.push({ key: "source", cat: "Item", label: "Found by", kind: "read", value: (one.source === "tag" ? "Its tag" : one.source === "match" ? `Its shape, ${Math.round((one.score ?? 0) * 100)}% alike` : "Added by hand") + (one.autoTag ? ", our number" : "") });
@@ -91,6 +100,7 @@
         key: "panel", cat: "Wiring", label: type.kind === "riser" ? "Leads to" : "Outstation", kind: "select", value: items[0]!.panelId ?? "", mixed: !alike((i) => i.panelId),
         options: [{ v: "", label: type.kind === "riser" ? (R.panels.length === 1 ? R.panels[0]!.tag : "Pick one") : `Nearest${one && !one.panelId && R.panelOf(one) ? ` (${R.panelOf(one)!.tag})` : ""}` }, ...[...R.panels].sort(byTag).map((x) => ({ v: x.id, label: x.tag }))],
         set: (v) => each((i) => { if (v) i.panelId = v; else delete i.panelId; }),
+        ...(type.kind === "riser" ? {} : { from: items.some((i) => i.panelId) ? { here: true, elsewhere: "the nearest outstation", reset: () => each((i) => delete i.panelId) } : { elsewhere: "the nearest outstation" } }),
       });
     if (one && type?.kind === "riser") rows.push({ key: "extra", cat: "Wiring", label: "From here to it", kind: "number", unit: "m", value: one.extraM, set: (v) => e.item(one.id, (i) => (i.extraM = v)), why: "Metres from this sheet's riser to the outstation on the other sheet." });
     if (one?.status === "adopted" && type)
@@ -99,6 +109,7 @@
           key: `from-${c.id}`, cat: "Wiring", label: "Wired to", kind: "select", value: one.from?.[c.id] ?? "",
           options: [{ v: "", label: `Nearest (${R.parent({ ...one, from: undefined }, c)?.tag ?? "none"})` }, ...R.all.filter((x) => x.typeId === c.targetTypeId && x.sheetId === one.sheetId).sort(byTag).map((x) => ({ v: x.id, label: x.tag }))],
           set: (v) => e.item(one.id, (i) => { i.from = { ...i.from }; if (v) i.from[c.id] = v; else delete i.from[c.id]; }),
+          from: one.from?.[c.id] ? { here: true, elsewhere: "the nearest", reset: () => e.item(one.id, (i) => { i.from = { ...i.from }; delete i.from[c.id]; }) } : { elsewhere: "the nearest" },
         });
     const wired = items.filter((i) => i.status === "adopted" && p.types.find((t) => t.id === i.typeId)?.kind === "device");
     if (wired.length > 1)
@@ -110,7 +121,7 @@
     if (one)
       for (const r of e.runs.runs.filter((r) => r.itemId === one.id && r.loopId))
         rows.push({ key: `on-${r.key}`, cat: "Wiring", kind: "acts", acts: [{ label: `On ${r.loop}`, title: p.cables.find((c) => c.id === r.cableId)?.name, run: () => e.pick({ run: r.key }) }] });
-    rows.push({ key: "del", cat: "Item", kind: "acts", acts: [{ label: one ? "Delete" : `Delete ${items.length}`, danger: true, run: () => e.removeItems(e.picked) }, ...(type ? [{ label: "Its type…", run: () => e.pick({ type: type.id }) }] : [])] });
+    rows.push({ key: "del", cat: "Item", kind: "acts", acts: [...(one ? [] : [{ label: "Renumber…", title: "Number them in the order they read, to a pattern, seeing every change first", run: () => (e.renumbering = [...e.picked]) }]), { label: one ? "Delete" : `Delete ${items.length}`, danger: true, run: () => e.removeItems(e.picked) }] });
     return rows;
   }
 
@@ -135,7 +146,7 @@
       { key: "way", cat: "Length", label: "Route", kind: "read", value: r.drawn ? "As drawn" : r.on ? "Along the containment" : "Square to the building", why: "Drag a blue dot to bend it, and a square to move a corner. Drawn by hand, it stays as you left it." },
       { key: "len", cat: "Length", label: "Measured", kind: "read", value: m(r.routeM) },
       ...(r.onM !== undefined ? [{ key: "on", cat: "Length", label: "On containment", kind: "read", value: m(r.onM) } satisfies PropRow] : []),
-      r.back ? { key: "allow", cat: "Length", label: "Allowance", kind: "read", value: m(r.allowanceM) } : { key: "allow", cat: "Length", label: "Allowance", kind: "number", unit: "m", value: r.allowanceM, why: "For drops, rises and tails. Changed here, it's this run's alone; a type's own is in its properties.", set: (v) => (free ? set((x) => (x.allowance = v ?? 0)) : e.item(r.itemId!, (i) => { i.allow = { ...i.allow }; if (v === undefined) delete i.allow[rule]; else i.allow[rule] = v; })) },
+      r.back ? { key: "allow", cat: "Length", label: "Allowance", kind: "read", value: m(r.allowanceM) } : { key: "allow", cat: "Length", label: "Allowance", kind: "number", unit: "m", value: r.allowanceM, why: "For drops, rises and tails. Changed here, it's this run's alone; a type's own is in its properties.", set: (v) => (free ? set((x) => (x.allowance = v ?? 0)) : e.item(r.itemId!, (i) => { i.allow = { ...i.allow }; if (v === undefined) delete i.allow[rule]; else i.allow[rule] = v; })), ...(free ? {} : { from: p.items.find((i) => i.id === r.itemId)?.allow?.[rule] !== undefined ? { here: true, elsewhere: "its type", reset: () => e.item(r.itemId!, (i) => { i.allow = { ...i.allow }; delete i.allow[rule]; }) } : { elsewhere: "its type" } }) },
       free ? { key: "qty", cat: "Length", label: "Cables", kind: "number", min: 1, value: free.qty, set: (v) => set((x) => (x.qty = Math.max(1, Math.round(v ?? 1)))) } : { key: "qty", cat: "Length", label: "Cables", kind: "read", value: String(r.qty) },
       { key: "total", cat: "Length", label: "Total", kind: "read", strong: true, value: m(r.totalM) },
       {
@@ -173,7 +184,7 @@
         ? [
             { key: "lname", cat, label: "Name", kind: "text", value: own.name, set: (v) => set((l) => (l.name = v || l.name)) },
             { key: "lcable", cat, label: "Cable", kind: "select", value: own.cableId, options: cableOptions, set: (v) => { e.edit((p) => (p.loops.find((l) => l.id === own.id)!.cableId = cableFrom(p, v))); keep(own.id); } },
-            { key: "lring", cat, label: "Runs as", kind: "select", value: own.as, options: Object.entries(LOOPS).map(([v, label]) => ({ v, label })), set: (v) => set((l) => (l.as = v as LoopKind)) },
+            { key: "lring", cat, label: "Runs as", kind: "choices", value: own.as, options: Object.entries(LOOPS).map(([v, label]) => ({ v, label })), set: (v) => set((l) => (l.as = v as LoopKind)) },
             ...(own.as === "shared" ? [linkRow("llink", cat, own.linkCableId, (v) => { e.edit((p) => link(p, p.loops.find((l) => l.id === own.id)!, v)); keep(own.id); })] : []),
             { key: "lallow", cat, label: "Allowance", kind: "number", unit: "m each length", value: own.allowance, set: (v) => set((l) => (l.allowance = v ?? 0)), why: "Added between each device and the next, and on the way home, for drops and tails." },
           ] satisfies PropRow[]
@@ -220,6 +231,8 @@
     ];
   }
 
+  /** Each category's own button, made with its rows. */
+  let catActs: Record<string, CatAction> = {};
   let host = $state("");
   function typeRows(): PropRow[] {
     const t = e.type!;
@@ -230,7 +243,7 @@
     const rows: PropRow[] = [
       { key: "name", cat: "Type", label: "Name", kind: "text", value: t.name, set: (v) => set((x) => (x.name = v || t.name)), why: "As it reads in the bid." },
       { key: "code", cat: "Type", label: "Code", kind: "text", value: t.code, set: (v) => set((t) => (t.code = v)) },
-      { key: "kind", cat: "Type", label: "Is", kind: "select", value: t.kind, options: [{ v: "device", label: "A device" }, { v: "panel", label: "An outstation" }, { v: "riser", label: "A riser to another sheet" }], set: (v) => set((t) => (t.kind = v as DeviceType["kind"])), why: "Cables go back to an outstation, or to a riser where the outstation is on another sheet." },
+      { key: "kind", cat: "Type", label: "Is", kind: "choices", value: t.kind, options: [{ v: "device", label: "Device", title: "A device, wired back" }, { v: "panel", label: "Outstation", title: "An outstation: cables go back to it" }, { v: "riser", label: "Riser", title: "A riser to an outstation on another sheet" }], set: (v) => set((t) => (t.kind = v as DeviceType["kind"])), why: "Cables go back to an outstation, or to a riser where the outstation is on another sheet." },
       { key: "colour", cat: "Type", label: "Colour", kind: "colour", value: t.colour, set: (v) => set((t) => (t.colour = v)) },
       { key: "count", cat: "Type", label: "Adopted", kind: "read", value: String(n) },
       { key: "note", cat: "Type", label: "Note", kind: "area", value: t.note, set: (v) => set((t) => (t.note = v)), why: "It goes beside the line in the bid." },
@@ -243,7 +256,7 @@
       );
       if (t.examples.length)
         rows.push(
-          { key: "strict", cat, label: "At least alike", kind: "number", unit: "%", hint: "Worked out", value: t.strictness === undefined ? undefined : Math.round(t.strictness * 100), set: (v) => { set((t) => { if (v === undefined) delete t.strictness; else t.strictness = Math.min(0.98, Math.max(0.5, v / 100)); }); void e.find([e.sheetId]); }, why: "Lower finds more, and more that's wrong. Empty, it's worked out from the results." },
+          { key: "strict", cat, label: "At least alike", kind: "number", unit: "%", hint: "Worked out", value: t.strictness === undefined ? undefined : Math.round(t.strictness * 100), set: (v) => { set((t) => { if (v === undefined) delete t.strictness; else t.strictness = Math.min(0.98, Math.max(0.5, v / 100)); }); void e.find([e.sheetId]); }, why: "Lower finds more, and more that's wrong. Empty, it's worked out from the results.", from: t.strictness === undefined ? { elsewhere: "the results" } : { here: true, elsewhere: "what's worked out from the results", reset: () => { set((t) => delete t.strictness); void e.find([e.sheetId]); } } },
           { key: "size", cat, label: "Any size", kind: "tick", value: !!t.anySize, set: (v) => set((t) => (t.anySize = v)), why: "Looks for it larger and smaller too, which is slower." },
           { key: "angle", cat, label: "Any angle", kind: "tick", value: !!t.anyAngle, set: (v) => set((t) => (t.anyAngle = v)), why: "Looks for it at slants too, which is slower. Quarter turns and mirrors are always looked for." },
         );
@@ -274,21 +287,24 @@
           { key: `${c.id}-to`, cat, label: "Runs as", kind: "select", value: c.to === "nearest" ? `n:${c.targetTypeId}` : c.to, options: [{ v: "panel", label: "Separate runs" }, { v: "bus", label: "Daisy chain" }, { v: "ring", label: "Ring" }, { v: "shared", label: "Shared radials" }, ...others.map((o) => ({ v: `n:${o.id}`, label: `To the nearest ${o.name || o.code}` }))], set: (v) => at((c) => { if (v.startsWith("n:")) { c.to = "nearest"; c.targetTypeId = v.slice(2); } else { c.to = v as "panel" | "bus" | "ring" | "shared"; delete c.targetTypeId; } }), why: "Separate runs, chains and rings all start at the outstation. A chain goes in and out of each device and ends at the last; a ring comes back. A shared radial runs to the first of a pair, say, with a link on to the next, each on cores of its own." },
           ...(c.to === "shared" ? sharedRows(c, cat, at, (v) => e.edit((p) => link(p, p.types.find((x) => x.id === t.id)!.cables.find((x) => x.id === c.id)!, v))) : []),
           ...(c.to === "bus" || c.to === "ring" ? [{ key: `${c.id}-loops`, cat, label: c.to === "ring" ? "Rings" : "Chains", kind: "number", unit: "at each outstation", min: 1, value: c.loops ?? 1, set: (v) => at((c) => { if (v && v > 1) c.loops = Math.round(v); else delete c.loops; }), why: "Its devices are shared between them, near ones together. To choose what's on one yourself, pick devices on the drawing and ring them." } satisfies PropRow] : []),
-          { key: `${c.id}-by`, cat, label: "By", kind: "select", value: c.direct ? "direct" : "tray", options: [{ v: "tray", label: "The containment, where drawn" }, { v: "direct", label: "Straight across" }], set: (v) => at((c) => { if (v === "direct") c.direct = true; else delete c.direct; }), why: "Along the containment, a cable takes the shortest way on to it, along it and off by the outstation." },
+          { key: `${c.id}-by`, cat, label: "By", kind: "choices", value: c.direct ? "direct" : "tray", options: [{ v: "tray", label: "Containment", title: "Along the containment, where it's drawn" }, { v: "direct", label: "Straight", title: "Straight across, square to the building" }], set: (v) => at((c) => { if (v === "direct") c.direct = true; else delete c.direct; }), why: "Along the containment, a cable takes the shortest way on to it, along it and off by the outstation." },
           { key: `${c.id}-allow`, cat, label: "Allowance", kind: "number", unit: c.to !== "panel" && c.to !== "nearest" ? "m each length" : "m each", value: c.allowance, set: (v) => at((c) => (c.allowance = v ?? 0)), why: "Added to every run for drops, rises and tails; on a chain, a ring or a shared radial, to each length between two devices." },
           { key: `${c.id}-qty`, cat, label: "Side by side", kind: "number", unit: "cables", min: 1, value: c.qty, set: (v) => at((c) => (c.qty = Math.max(1, Math.round(v ?? 1)))) },
           { key: `${c.id}-del`, cat, kind: "acts", acts: [{ label: "Take off", danger: true, run: () => set((t) => (t.cables = t.cables.filter((x) => x.id !== c.id))) }] },
         );
       });
-      rows.push({ key: "addcable", cat: t.cables.length ? `Cable ${t.cables.length}` : "Cable", kind: "acts", acts: [{ label: "+ Cable", run: () => set((t) => t.cables.push({ id: newId(), cableId: p.cables[0]!.id, to: "panel", allowance: 3, qty: 1 })), off: !p.cables.length }] });
+      if (!t.cables.length) rows.push({ key: "nocable", cat: "Cable", kind: "note", tone: "plain", value: "No cable runs from it, so it isn't measured." });
+      catActs[t.cables.length ? `Cable ${t.cables.length}` : "Cable"] = { label: "+ Cable", title: "Another cable from each of them", run: () => set((t) => t.cables.push({ id: newId(), cableId: p.cables[0]!.id, to: "panel", allowance: 3, qty: 1 })), off: !p.cables.length };
     }
     if (t.kind !== "riser") rows.push(...priceRows("Price", t, "each", (k, v) => set((t) => put(t, k, v))));
+    if (t.kind !== "riser" && n > 1) catActs["Type"] = { label: "Renumber…", title: `Number its ${n} in the order they read, to a pattern, seeing every change first`, run: () => (e.renumbering = []) };
     rows.push({ key: "del", cat: "Type", kind: "acts", acts: deleting === t.id ? [{ label: `Delete it and its ${p.items.filter((i) => i.typeId === t.id).length} items`, danger: true, run: () => e.removeType(t.id) }, { label: "Keep", run: () => (deleting = "") }] : [{ label: "Delete type", danger: true, run: () => (deleting = t.id) }] });
     return rows;
   }
 
   function sheetRows(): PropRow[] {
     const s = e.sheet!;
+    catActs["Left out of the search"] = { label: e.tool === "exclude" ? "Drawing an area…" : "+ Area", title: "Draw a box round what the search should leave out", run: () => { e.tab = "takeoff"; e.tool = e.tool === "exclude" ? "select" : "exclude"; } };
     const set = (f: (x: typeof s) => void) => e.editSheet(s.id, f);
     const stated = Number(/1:(\d+)/.exec(s.statedScale ?? "")?.[1]) || undefined;
     // Measured on this PDF against what the title block says: far apart, one of them is wrong.
@@ -314,7 +330,6 @@
       ] },
       { key: "out", cat: "Left out of the search", kind: "note", tone: "plain", value: "The title block and legend, so their symbols aren't counted." },
       ...s.exclude.map((z, i): PropRow => ({ key: `z${i}`, cat: "Left out of the search", kind: "acts", acts: [{ label: `Remove area ${i + 1}, ${Math.round((z.w / s.w) * 100)}% × ${Math.round((z.h / s.h) * 100)}%`, run: () => set((s) => s.exclude.splice(i, 1)) }] })),
-      { key: "zadd", cat: "Left out of the search", kind: "acts", acts: [{ label: "+ Area", on: e.tool === "exclude", run: () => { e.tab = "takeoff"; e.tool = "exclude"; } }] },
     ];
   }
 
@@ -351,15 +366,25 @@
     return rows;
   }
 
-  const view = $derived.by((): { of: string; colour?: string; rows: PropRow[] } => {
-    if (what === "items") return { of: items.length === 1 ? items[0]!.tag || "Not tagged" : `${items.length} items`, colour: p.types.find((t) => t.id === items[0]!.typeId)?.colour, rows: itemRows() };
+  /** The rows of what's picked, with their categories' own buttons. */
+  const view = $derived.by(() => {
+    catActs = {};
+    const v = build();
+    return { ...v, actions: catActs };
+  });
+  function build(): { of: Of; colour?: string; rows: PropRow[] } {
+    if (what === "items") {
+      // Several picked: a list at the top steps to one of them, as Ferrule's does.
+      const of: Of = items.length === 1 ? items[0]!.tag || "Not tagged" : { value: "", options: [{ v: "", label: `${items.length} items` }, ...[...items].sort(byTag).map((i) => ({ v: i.id, label: i.tag || "Not tagged" }))], step: (v) => v && e.pick({ items: [v] }) };
+      return { of, colour: p.types.find((t) => t.id === items[0]!.typeId)?.colour, rows: itemRows() };
+    }
     if (what === "run") return { of: run!.freeId ? "Drawn run" : run!.loop ? `${run!.loop}: ${run!.from} to ${run!.to}` : `${run!.from} to ${run!.to}`, colour: p.cables.find((c) => c.id === run!.cableId)?.colour, rows: runRows() };
     if (what === "route") return { of: route!.name || "Containment", colour: p.containment.find((c) => c.id === route!.kindId)?.colour, rows: routeRows() };
     if (what === "type") return { of: e.type!.name || e.type!.code, colour: e.type!.colour, rows: typeRows() };
     if (what === "sheet") return { of: sheetName(e.sheet!), rows: sheetRows() };
     if (what === "estimate") return { of: "Whole project", rows: estimateRows() };
     return { of: p.name, rows: projectRows() };
-  });
+  }
   const NAMES = { items: "Item", run: "Run", route: "Containment", type: "Type", sheet: "Sheet", estimate: "Estimate", project: "Project" };
   const pic = (x: DeviceType["examples"][number]) => {
     const s = p.sheets.find((s) => s.id === x.sheetId);
@@ -382,7 +407,7 @@
 {/snippet}
 
 <FloatBox title="Properties: {NAMES[what]}" store="properties" {top} width={310} {onclose}>
-  {#key `${what}:${e.sheetId}:${e.typeId}:${e.picked.join()}:${e.runKey}:${e.routeId}`}<PropGrid rows={view.rows} of={view.of} colour={view.colour} store="p" />{/key}
+  {#key `${what}:${e.sheetId}:${e.typeId}:${e.picked.join()}:${e.runKey}:${e.routeId}`}<PropGrid rows={view.rows} of={view.of} colour={view.colour} actions={view.actions} store="p" />{/key}
 </FloatBox>
 
 <style>

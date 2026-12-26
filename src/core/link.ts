@@ -1,7 +1,9 @@
 /** Putting a sheet's tags and its matched symbols together into suggestions for a person to adopt or reject. */
 import { overlap } from "./match";
 import { type DeviceType, type Flag, type Item, type Project, type Rect, type Sheet, newId, rectOf, within } from "./model";
-import { type Word, isGeneric, isPlaceholder, patternTest } from "./text";
+import { joined, nearTags, printedOf, renameAfter, samePlace } from "./tags";
+import { type Word, isGeneric, isPlaceholder, legendName, patternTest } from "./text";
+import { usualName } from "./presets";
 
 /** A symbol found, in the sheet's points. */
 export interface Found extends Rect {
@@ -36,9 +38,23 @@ export function tagsOn(type: DeviceType, sheet: Sheet, words: Word[]): Word[] {
   return words.filter((w) => test(w.text) && !isPlaceholder(w.text) && !sheet.exclude.some((z) => within(z, centre(w.box))));
 }
 
-/** What a sheet suggests for a type. `found` is unset where the type has no example symbols. */
-export function suggest(type: DeviceType, sheet: Sheet, words: Word[], found?: Found[]): Item[] {
-  const tags = tagsOn(type, sheet, words);
+/** Another's tag: one that a different type of the project's covers. */
+export const takenBy = (p: Project, type: DeviceType, lines: Word[] = []) => {
+  const known = new Map<string, boolean>();
+  const others = p.types.filter((t) => t.id !== type.id && t.pattern && !isGeneric(t.pattern)).map((t) => patternTest(t.pattern));
+  // Or one the legend, or usual practice, gives a meaning of its own: CAV isn't VAV misspelt.
+  const own = (code: string) => {
+    if (!known.has(code)) known.set(code, !!code && code !== type.code.toUpperCase() && !!(usualName(code) || legendName(lines, code, [])));
+    return known.get(code)!;
+  };
+  return (s: string) => others.some((t) => t(s)) || own(/^[A-Za-z]+/.exec(s)?.[0].toUpperCase() ?? "");
+};
+/** What a sheet suggests for a type. `found` is unset where the type has no example symbols, `taken` says which tags are another type's. */
+export function suggest(type: DeviceType, sheet: Sheet, words: Word[], found?: Found[], taken?: (s: string) => boolean): Item[] {
+  const right = tagsOn(type, sheet, words);
+  // Misspelt ones are taken as they're written, and said to be doubtful wherever they're shown.
+  const near = nearTags(type, words.filter((w) => !sheet.exclude.some((z) => within(z, centre(w.box)))), right, taken);
+  const tags = [...right, ...near];
   const generic = isGeneric(type.pattern);
   const make = (box: Rect, p: Partial<Item>): Item => ({
     id: newId(), typeId: type.id, sheetId: sheet.id, ...centre(box), w: box.w, h: box.h, tag: "", status: "suggested", source: "tag", note: "", ...p,
@@ -52,7 +68,8 @@ export function suggest(type: DeviceType, sheet: Sheet, words: Word[], found?: F
   const reach = Math.max(24, size * 1.6);
   const pairs = tags.flatMap((t) => usable.map((f) => ({ t, f, d: gap(t.box, f), weak: f.score < cut }))).filter((p) => p.d <= reach);
   // Clear matches take their tags first; a doubtful one only gets what's left.
-  pairs.sort((a, b) => Number(a.weak) - Number(b.weak) || a.d - b.d);
+  const astray = new Set(near);
+  pairs.sort((a, b) => Number(a.weak) - Number(b.weak) || Number(astray.has(a.t)) - Number(astray.has(b.t)) || a.d - b.d);
   const tagOf = new Map<Found, Word>();
   const done = new Set<Word>();
   for (const { t, f } of pairs) {
@@ -82,32 +99,58 @@ export function suggest(type: DeviceType, sheet: Sheet, words: Word[], found?: F
   return out;
 }
 
-const same = (a: Item, b: Item): boolean =>
-  (!!a.tag && !a.autoTag && a.tag === b.tag) ||
-  (!!a.tagAt && !!b.tagAt && overlap(a.tagAt, b.tagAt) > 0.6) ||
-  overlap(rectOf(a), rectOf(b)) > 0.4;
+/** Something a person has said of a suggestion before answering it, which a new search mustn't lose. */
+const touched = (i: Item): boolean => i.printed !== undefined || !!i.was || !!i.note || !!i.fine?.length || !!i.panelId;
 
 /**
- * Lay a new search over what's there. What a person has adopted or rejected stands; an adopted one that was only a tag
- * moves onto its symbol now that's been found. Suggestions not yet answered are replaced.
+ * Lay a new search over what's there. What a person has adopted, rejected or corrected stands, wherever its tag now
+ * differs from the drawing's; an adopted one that was only a tag moves onto its symbol now that's been found. Suggestions
+ * nobody has touched are replaced.
  */
 export function mergeSuggestions(p: Project, typeId: string, sheetId: string, fresh: Item[]): { added: number; kept: number } {
-  const mine = (i: Item) => i.typeId === typeId && i.sheetId === sheetId;
-  p.items = p.items.filter((i) => !(mine(i) && i.status === "suggested"));
+  const mine = (i: Item) => i.sheetId === sheetId && (i.typeId === typeId || i.was === typeId);
+  p.items = p.items.filter((i) => !(mine(i) && i.status === "suggested" && !touched(i)));
   const there = p.items.filter(mine);
+  // Words already adopted as another type's aren't this one's too.
+  const elsewhere = p.items.filter((i) => i.sheetId === sheetId && !mine(i) && i.status === "adopted" && i.tagAt && printedOf(i));
+  const found = new Map<Item, Item>();
   const taken = new Set<Item>();
+  const pair = (test: (o: Item, f: Item) => boolean) => {
+    for (const f of fresh) {
+      if (found.has(f)) continue;
+      const o = there.find((o) => !taken.has(o) && test(o, f));
+      if (o) found.set(f, o), taken.add(o);
+    }
+  };
+  // By where they are first: two with the same tag are two things.
+  pair((o, f) => !!o.tagAt && !!f.tagAt && samePlace(o.tagAt, f.tagAt));
+  pair((o, f) => overlap(rectOf(o), rectOf(f)) > 0.4);
+  pair((o, f) => !!f.tag && !(o.tagAt && f.tagAt) && !o.autoTag && (o.tag === f.tag || o.printed === f.tag));
   let added = 0;
   for (const f of fresh) {
-    const old = there.find((o) => !taken.has(o) && same(o, f));
+    const old = found.get(f);
     if (!old) {
+      if (f.tagAt && elsewhere.some((o) => samePlace(o.tagAt!, f.tagAt!))) continue;
       p.items.push(f);
       added++;
       continue;
     }
-    taken.add(old);
-    if (old.status === "adopted" && f.source === "match" && old.source === "tag") Object.assign(old, { x: f.x, y: f.y, w: f.w, h: f.h, source: "match", score: f.score, flags: f.flags });
+    if (old.status !== "rejected" && f.source === "match" && old.source === "tag") Object.assign(old, { x: f.x, y: f.y, w: f.w, h: f.h, source: "match", score: f.score, flags: f.flags });
+    // Numbered by us, and its tag has been found since.
+    if (old.autoTag && f.tag && !old.tagAt) read(old, f.tag, f.tagAt!);
   }
   return { added, kept: taken.size };
+}
+/** A tag found for one that had none: taken, unless a person has already named it. */
+function read(i: Item, tag: string, at: Rect): void {
+  i.tagAt = at;
+  i.flags = i.flags?.filter((f) => f !== "no-tag");
+  if (i.autoTag || !i.tag) {
+    i.tag = tag;
+    delete i.autoTag;
+    delete i.printed;
+  } else if (i.tag === tag) delete i.printed;
+  else i.printed = tag;
 }
 
 /** The next tag for one the drawing doesn't number: FCU-A01, or T-01 for a type whose tags all read the same. */
@@ -136,44 +179,97 @@ export interface Revised {
   moved: number;
   gone: number;
   fresh: number;
+  /** In the same place with another tag. */
+  renamed: number;
 }
-/** Carry a sheet's takeoff onto a new revision: tags read again, what moved followed, what's gone flagged, what's new suggested. */
+/**
+ * Carry a sheet's takeoff onto a new revision: tags read again, what moved followed, what's gone or renumbered flagged,
+ * what's new suggested. An item is followed by what the drawing printed as well as by what a person made of it, so a
+ * correction stands, and is dropped as one when the designer has made it too.
+ */
 export function revise(p: Project, sheet: Sheet, words: Word[]): Revised {
-  const r: Revised = { moved: 0, gone: 0, fresh: 0 };
+  const r: Revised = { moved: 0, gone: 0, fresh: 0, renamed: 0 };
   const by = new Map<string, [number, number]>();
-  const drop = (i: Item, ...f: Flag[]) => (i.flags = (i.flags ?? []).filter((x) => !f.includes(x)));
+  const types = new Map(p.types.map((t) => [t.id, t]));
+  const open = words.filter((w) => !sheet.exclude.some((z) => within(z, centre(w.box))));
+  const codes = [...new Set(p.types.flatMap((t) => (t.pattern.match(/[A-Za-z]+(?=[-/_.][*#])/g) ?? []).map((x) => x.toUpperCase())))];
+  const all = [...joined(open, codes), ...open];
+  const used: Word[] = [];
+  const free = (w: Word) => !used.some((u) => u === w || samePlace(u.box, w.box));
+  const flag = (i: Item, f: Flag) => (i.flags = [...(i.flags ?? []).filter((x) => x !== f), f]);
+
+  const mine = p.items.filter((i) => i.sheetId === sheet.id && !i.added);
+  const tagged = mine.filter((i) => i.tagAt);
+  for (const i of tagged) i.flags = (i.flags ?? []).filter((x) => x !== "gone" && x !== "check-position" && x !== "renumbered");
+  // The nearest of the same words first, so two with one tag keep to their own.
+  const pairs = tagged.flatMap((i) => {
+    const as = types.get(i.was ?? i.typeId)!;
+    const text = printedOf(i);
+    const one = !text && as.pattern && isGeneric(as.pattern) ? patternTest(as.pattern) : undefined;
+    return all.flatMap((w) => {
+      const d = gap(w.box, i.tagAt!);
+      return (one ? one(w.text) && d < 40 : w.text === text || (w.text === i.tag && !i.autoTag)) ? [{ i, w, d }] : [];
+    });
+  }).sort((a, b) => a.d - b.d);
+  const done = new Set<Item>();
+  const follow = (i: Item, w: Word) => {
+    used.push(w);
+    done.add(i);
+    const at = i.tagAt!;
+    const [dx, dy] = [w.box.x + w.box.w / 2 - at.x - at.w / 2, w.box.y + w.box.h / 2 - at.y - at.h / 2];
+    i.tagAt = w.box;
+    if (Math.hypot(dx, dy) <= 2) return;
+    i.x += dx;
+    i.y += dy;
+    by.set(i.id, [dx, dy]);
+    // Its label moved; whether the symbol went with it is for a person to see.
+    if (i.source === "match") flag(i, "check-position");
+    r.moved++;
+  };
+  for (const { i, w } of pairs) {
+    if (done.has(i) || !free(w)) continue;
+    follow(i, w);
+    if (i.printed && w.text === i.tag) delete i.printed;
+  }
+  // Another tag of its type's where its own was: the same device, renumbered.
+  const like = (i: Item) => { const t = types.get(i.was ?? i.typeId)!; return t.pattern && !isGeneric(t.pattern) ? patternTest(t.pattern) : () => false; };
+  for (const i of tagged) {
+    if (done.has(i)) continue;
+    const test = like(i);
+    const w = all.find((w) => test(w.text) && free(w) && samePlace(w.box, i.tagAt!));
+    if (!w) {
+      flag(i, "gone");
+      r.gone++;
+      continue;
+    }
+    used.push(w);
+    i.tagAt = w.box;
+    const was = i.tag;
+    if (i.printed === undefined) i.tag = w.text;
+    else i.printed = w.text;
+    renameAfter(p, i, was);
+    if (i.status === "adopted") flag(i, "renumbered");
+    r.renamed++;
+  }
+  // One that had no tag may have been given it.
+  const bare = mine.filter((i) => !i.tagAt && i.source === "match");
+  const near = bare.flatMap((i) => { const test = like(i); return all.filter((w) => test(w.text) && free(w)).map((w) => ({ i, w, d: gap(w.box, rectOf(i)) })); }).filter((x) => x.d <= Math.max(24, Math.max(x.i.w, x.i.h) * 1.2)).sort((a, b) => a.d - b.d);
+  for (const { i, w } of near) {
+    if (done.has(i) || !free(w)) continue;
+    done.add(i);
+    used.push(w);
+    const had = i.tag;
+    read(i, w.text, w.box);
+    renameAfter(p, i, had);
+    if (i.status === "adopted" && had !== i.tag) flag(i, "renumbered");
+    r.renamed++;
+  }
   for (const type of p.types) {
     if (!type.pattern) continue;
-    const tags = tagsOn(type, sheet, words);
-    const generic = isGeneric(type.pattern);
-    const left = new Set(tags);
-    for (const i of p.items) {
-      if (i.typeId !== type.id || i.sheetId !== sheet.id || i.added || !i.tagAt) continue;
-      const at = i.tagAt;
-      const t = generic
-        ? [...left].filter((w) => gap(w.box, at) < 40).sort((a, b) => gap(a.box, at) - gap(b.box, at))[0]
-        : [...left].filter((w) => w.text === i.tag).sort((a, b) => gap(a.box, at) - gap(b.box, at))[0];
-      drop(i, "gone", "check-position");
-      if (!t) {
-        i.flags!.push("gone");
-        r.gone++;
-        continue;
-      }
-      left.delete(t);
-      const dx = t.box.x - at.x;
-      const dy = t.box.y - at.y;
-      i.tagAt = t.box;
-      if (Math.hypot(dx, dy) > 2) {
-        i.x += dx;
-        i.y += dy;
-        by.set(i.id, [dx, dy]);
-        // Its label moved; whether the symbol went with it is for a person to see.
-        if (i.source === "match") i.flags!.push("check-position");
-        r.moved++;
-      }
-    }
-    for (const t of left) {
-      p.items.push({ id: newId(), typeId: type.id, sheetId: sheet.id, ...centre(t.box), w: t.box.w, h: t.box.h, tag: generic ? "" : t.text, tagAt: t.box, status: "suggested", source: "tag", note: "" });
+    for (const f of suggest(type, sheet, words, undefined, takenBy(p, type))) {
+      if (!free({ text: "", box: f.tagAt! })) continue;
+      used.push({ text: f.tag, box: f.tagAt! });
+      p.items.push(f);
       r.fresh++;
     }
   }

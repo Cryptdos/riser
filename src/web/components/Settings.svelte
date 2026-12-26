@@ -2,7 +2,7 @@
   /** Riser's own settings, whatever project is open: you and your company, how bids usually read, how it looks, and the network. */
   import { call, send } from "../api";
   import { type Company, noCompany } from "../../core/model";
-  import { THEMES, applyTheme, say, theme, trying } from "../ui.svelte";
+  import { BUTTONS, FONTS, PAPERS, THEMES, applyTheme, look, looks, newerRiser, say, theme, trying } from "../ui.svelte";
   import FloatBox from "./FloatBox.svelte";
   import PropGrid, { type PropRow } from "./PropGrid.svelte";
 
@@ -10,6 +10,7 @@
   let { onclose, start = "company", onlibrary }: { onclose: () => void; start?: Tab; /** Keep the open project's types and rates for new ones. */ onlibrary?: () => void } = $props();
   // svelte-ignore state_referenced_locally
   let tab = $state<Tab>(start);
+  const newer = $derived(newerRiser());
   type Status = { version: string; projects: string; local: boolean; running: boolean; network: boolean; key: string; addresses: string[] };
   type Paper = { company: Company; bid: { valid?: string; terms?: string; assumptions: string[]; exclusions: string[] } };
   let s = $state.raw<Status>();
@@ -50,6 +51,20 @@
       { key: "exclusions", cat: "New projects start with", label: "Exclusions", kind: "area", hint: "One to a line", value: b.exclusions.join("\n"), set: (v) => save({ ...paper, bid: { ...b, exclusions: lines(v) } }) },
     ];
   });
+  /** Only the faces this computer has. */
+  const has = (name: string) => {
+    const c = document.createElement("canvas").getContext("2d")!;
+    const width = (f: string) => ((c.font = f), c.measureText("VAV-01-001 · 0123456789 mmWW").width);
+    return ["monospace", "serif"].some((b) => width(`40px "${name}", ${b}`) !== width(`40px ${b}`));
+  };
+  const fonts = FONTS.filter((f) => f === looks.font || has(f));
+  const looksRows = $derived.by((): PropRow[] => [
+    { key: "theme", cat: "Riser", label: "Theme", kind: "select", value: theme.name, options: THEMES.map(([v, label]) => ({ v, label })), set: applyTheme },
+    { key: "font", cat: "Riser", label: "Font", kind: "select", value: looks.font, options: [{ v: "", label: "Riser's own" }, ...fonts.map((f) => ({ v: f, label: f }))], set: (font) => look({ font }), why: "Of the interface. The bid keeps its own." },
+    { key: "buttons", cat: "Riser", label: "Buttons", kind: "select", value: looks.buttons, options: BUTTONS.map(([v, label]) => ({ v, label })), set: (buttons) => look({ buttons }) },
+    { key: "paper", cat: "Drawings", label: "Paper", kind: "select", value: looks.paper, options: PAPERS.map(([v, label]) => ({ v, label })), set: (paper) => look({ paper }), why: "The colour behind a drawing on screen, easier on the eyes than white. PDFs stay white." },
+    { key: "overview", cat: "Drawings", label: "Overview", kind: "tick", value: looks.overview, set: (overview) => look({ overview }), why: "A small picture of the whole sheet while it's zoomed in: press on it to go there." },
+  ]);
   /** Any picture the browser can read, an SVG too, kept as a PNG no bigger than it prints. */
   async function logo(f: File | undefined) {
     if (!f) return;
@@ -91,7 +106,7 @@
         <p class="muted pad">Every project's bids are from here.</p>
         {#if ready}<PropGrid {rows} store="set" />{/if}
       {:else if tab === "look"}
-        <div class="pad"><label class="field" style="max-width: 220px">Theme<select value={theme.name} onchange={(ev) => applyTheme(ev.currentTarget.value)}>{#each THEMES as [k, name] (k)}<option value={k}>{name}</option>{/each}</select></label></div>
+        <PropGrid rows={looksRows} store="look" />
       {:else if tab === "network"}
         <div class="pad">
           {#if s?.local}
@@ -108,6 +123,9 @@
         <div class="pad">
           {#if s}
             <p>Version {s.version}{s.local ? "" : ", running on another computer"}</p>
+            {#if newer}<div class="note good row">Riser {newer.version} is out.<span class="grow"></span><a href={newer.url} target="_blank" rel="noreferrer">See what's in it</a></div>
+            {:else}<p class="muted">This is the newest Riser{looks.beta ? "" : " release"} it knows of. It asks GitHub once an hour, sending nothing of yours.</p>{/if}
+            <label class="tick"><input type="checkbox" checked={looks.beta} onchange={(ev) => look({ beta: ev.currentTarget.checked })} />Tell me about beta releases too</label>
             {#if s.local}<p class="muted">Projects are in<br /><code>{s.projects}</code></p>{/if}
             {#if onlibrary}<p><button onclick={onlibrary}>Start new projects with this one's types and rates</button></p>{/if}
             {#if s.local}<button onclick={() => trying(async () => { await send("POST", "/api/quit"); stopped = true; say("Riser has stopped"); })}>Quit Riser</button>{/if}

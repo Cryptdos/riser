@@ -3,6 +3,7 @@
   import type { Editor } from "../editor.svelte";
   import { type Item, byTag, sheetName } from "../../core/model";
   import { resolver } from "../../core/runs";
+  import { corrected, freeTags, printedOf, retag, retype } from "../../core/tags";
   import { say } from "../ui.svelte";
   import DataGrid, { type GGroup, type GRow, type GSet } from "./DataGrid.svelte";
 
@@ -15,21 +16,26 @@
   const sheets = $derived(new Map(p.sheets.map((s) => [s.id, s])));
   const nameOf = (id: string) => types.get(id)?.name || types.get(id)?.code || "";
   const list = $derived(p.items.filter((i) => i.status !== "rejected" && (!here || i.sheetId === e.sheetId)).sort(byTag));
-  const row = (i: Item): GRow => ({
+  const row = (i: Item): GRow => {
+    const ds = e.doubts.get(i.id) ?? [];
+    const meant = ds.find((d) => d.meant);
+    return {
     id: i.id,
     del: true,
-    ...(i.flags?.length ? { mark: { level: i.flags.includes("gone") ? "stop" as const : "warn" as const, title: i.flags.includes("no-tag") ? "No tag on the drawing" : i.flags.includes("no-symbol") ? "No symbol found by its tag" : i.flags.includes("gone") ? "Not on the new revision" : "Moved with the new revision" } } : {}),
+    ...(ds.length ? { mark: { level: i.flags?.includes("gone") ? "stop" as const : "warn" as const, n: ds.length, title: ds.map((d) => d.text + (d.meant ? `. Probably ${d.meant}` : "")).join("\n") } } : {}),
     cells: {
-      tag: { text: i.tag, edit: true, strong: true, grey: !i.tag },
+      tag: { text: i.tag || "No tag", edit: true, strong: !!i.tag, grey: !i.tag, value: i.tag, ...(meant ? { wrong: { says: meant.text, meant: meant.meant! } } : {}) },
+      printed: { text: i.source === "manual" ? "" : printedOf(i) || "No tag", grey: !corrected(i), warn: corrected(i), title: corrected(i) ? `The drawing says ${i.printed}, corrected here to ${i.tag}` : "" },
       type: { text: nameOf(i.typeId), edit: true, swatch: types.get(i.typeId)?.colour },
       sheet: { text: sheetName(sheets.get(i.sheetId)!) },
       status: { text: i.status === "adopted" ? "Adopted" : "To review", edit: i.status === "suggested", warn: i.status === "suggested" },
       panel: { text: types.get(i.typeId)?.kind === "panel" ? "" : (R.panelOf(i)?.tag ?? "None"), edit: types.get(i.typeId)?.kind !== "panel", grey: !i.panelId, value: i.panelId ? (R.byId.get(i.panelId)?.tag ?? "") : "", title: i.panelId ? "Picked by hand" : "The nearest. Pick another to set it" },
-      source: { text: i.added ? "Not drawn, added" : i.source === "tag" ? "Tag" : i.source === "match" ? "Shape" : "By hand", grey: true },
+      source: { text: i.added ? "Not drawn" : i.source === "tag" ? "Tag" : i.source === "match" ? "Shape" : "By hand", grey: true, ...(i.added ? { chip: { text: "Not drawn", dashed: true, title: "Added by hand: the bid says it isn't on the drawing" } } : {}) },
       alike: { text: i.score ? `${Math.round(i.score * 100)}%` : "", by: i.score ?? 0, grey: true },
       note: { text: i.note, edit: true },
     },
-  });
+    };
+  };
   const groups = $derived.by((): GGroup[] =>
     (by === "type" ? p.types.map((t) => ({ id: t.id, label: t.name || t.code, swatch: t.colour, rows: list.filter((i) => i.typeId === t.id) })) : p.sheets.map((s) => ({ id: s.id, label: `${sheetName(s)}${s.title && s.number ? `, ${s.title}` : ""}`, swatch: undefined, rows: list.filter((i) => i.sheetId === s.id) })))
       .filter((g) => g.rows.length)
@@ -38,6 +44,12 @@
         return { key: g.id, head: { label: g.label, sub: `${g.rows.length - wait} adopted${wait ? `, ${wait} to review` : ""}`, ...(g.swatch ? { swatch: g.swatch } : {}) }, rows: g.rows.map(row) };
       }),
   );
+  /** What a doubtful tag may be: what was meant, then the numbers not in use. */
+  function tagChoices(id?: string): string[] | undefined {
+    const i = p.items.find((i) => i.id === id);
+    const d = i && e.doubts.get(i.id);
+    return d && [...new Set([...d.flatMap((x) => x.meant ?? []), ...(i.tag ? freeTags(p, i, 8) : [])])];
+  }
   function set(list: GSet[]) {
     const bad: string[] = [];
     const yes: string[] = [];
@@ -47,12 +59,11 @@
       for (const { row, col, value: v } of list) {
         const i = items.get(row.id)!;
         if (col === "tag" && v) {
-          i.tag = v;
-          delete i.autoTag;
+          retag(p, i, v);
         } else if (col === "note") i.note = v;
         else if (col === "type") {
           const t = p.types.find((t) => (t.name || t.code).toLowerCase() === v.toLowerCase());
-          if (t) i.typeId = t.id;
+          if (t) retype(i, t.id);
           else bad.push(v);
         } else if (col === "panel") {
           const x = v && R.panels.find((x) => x.tag.toLowerCase() === v.toLowerCase());
@@ -70,8 +81,11 @@
 
 <DataGrid
   label="Items" store="items" folded {groups}
-  cols={[{ key: "tag", label: "Tag", w: 150 }, { key: "type", label: "Type", w: 170 }, { key: "sheet", label: "Sheet", w: 150 }, { key: "status", label: "Status", w: 80 }, { key: "panel", label: "Outstation", w: 100 }, { key: "source", label: "Found by", w: 100 }, { key: "alike", label: "Alike", w: 56, num: true }, { key: "note", label: "Note", w: 200 }]}
-  choices={(_, c) => (c === "type" ? p.types.map((t) => t.name || t.code) : c === "panel" ? ["Nearest", ...R.panels.map((x) => x.tag)] : c === "status" ? ["Adopted", "Rejected"] : undefined)}
+  cols={[{ key: "tag", label: "Tag", w: 150, series: true }, { key: "printed", label: "Drawing says", w: 110, title: "The tag printed on the drawing" }, { key: "type", label: "Type", w: 170, drop: true }, { key: "sheet", label: "Sheet", w: 150 }, { key: "status", label: "Status", w: 90, drop: true }, { key: "panel", label: "Outstation", w: 100, drop: true }, { key: "source", label: "Found by", w: 100 }, { key: "alike", label: "Alike", w: 56, num: true }, { key: "note", label: "Note", w: 200 }]}
+  replace="tag"
+  markHead="Check"
+  onuse={(r, _c, meant) => e.retag(r.id, meant)}
+  choices={(r, c) => (c === "tag" ? tagChoices(r?.id) : c === "type" ? p.types.map((t) => t.name || t.code) : c === "panel" ? ["Nearest", ...R.panels.map((x) => x.tag)] : c === "status" ? ["Adopted", "Rejected"] : undefined)}
   oncells={set}
   ondelete={(rows) => e.removeItems(rows.map((r) => r.id))}
   selected={e.picked}
@@ -90,5 +104,6 @@
     <button class="chip" class:on={by === "type"} onclick={() => (by = "type")}>By type</button>
     <button class="chip" class:on={by === "sheet"} onclick={() => (by = "sheet")}>By sheet</button>
     {#if p.sheets.length > 1}<label class="row"><input type="checkbox" bind:checked={here} style="margin: 0" />This sheet only</label>{/if}
+    <button class="small" title="Number those picked, or a type's, in the order they read, to a pattern, seeing every change first" onclick={() => (e.renumbering = e.picked.length > 1 ? [...e.picked] : [])}>Renumber…</button>
   {/snippet}
 </DataGrid>

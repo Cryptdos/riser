@@ -1,6 +1,6 @@
 /** Searching a sheet for a type: its text for tags, its picture for the example symbols, off the page's own thread. */
 import type { DeviceType, Item, Project, Sheet } from "../core/model";
-import { type Found, suggest } from "../core/link";
+import { type Found, suggest, takenBy } from "../core/link";
 import type { Gray } from "../core/match";
 import { greyPart, greySheet, sheetText } from "./pdf";
 import type { Answer, Ask } from "./worker";
@@ -41,8 +41,9 @@ function match(ask: Omit<Ask, "id">, progress: (x: number) => void): Promise<Fou
 }
 
 export async function search(project: string, p: Project, type: DeviceType, sheet: Sheet, progress: (x: number) => void): Promise<Item[]> {
-  const { words } = await sheetText(project, sheet);
-  if (!type.examples.length) return suggest(type, sheet, words);
+  const { words, lines } = await sheetText(project, sheet);
+  const taken = takenBy(p, type, lines);
+  if (!type.examples.length) return suggest(type, sheet, words, undefined, taken);
   const k = Math.min(K, Math.sqrt(60e6 / (sheet.w * sheet.h)));
   const key = `${project}/${sheet.fileId}/${sheet.page}`;
   if (last?.key !== key) last = { key, k, grey: greySheet(project, sheet, k) };
@@ -57,5 +58,5 @@ export async function search(project: string, p: Project, type: DeviceType, shee
   }
   const px = (r: { x: number; y: number; w: number; h: number }) => ({ x: r.x * k, y: r.y * k, w: r.w * k, h: r.h * k });
   const found = await match({ sheet: grey, examples, threshold: LEAST, exclude: sheet.exclude.map(px), sizes: !!type.anySize, angles: !!type.anyAngle }, progress);
-  return suggest(type, sheet, words, found.map((f) => ({ x: f.x / k, y: f.y / k, w: f.w / k, h: f.h / k, score: f.score })));
+  return suggest(type, sheet, words, found.map((f) => ({ x: f.x / k, y: f.y / k, w: f.w / k, h: f.h / k, score: f.score })), taken);
 }

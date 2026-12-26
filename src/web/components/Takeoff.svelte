@@ -72,8 +72,10 @@
       e.look = { ids: [next.id], n: (e.look?.n ?? 0) + 1 };
     }
   }
-  const sure = $derived(e.waiting.filter((i) => !i.flags?.length));
-  const everywhere = $derived(p.items.filter((i) => i.status === "suggested" && !i.flags?.length && (!e.typeId || i.typeId === e.typeId)));
+  const nowDoubts = $derived((now && e.doubts.get(now.id)) ?? []);
+  const meant = $derived(nowDoubts.find((d) => d.meant)?.meant);
+  const sure = $derived(e.waiting.filter((i) => !e.doubts.has(i.id)));
+  const everywhere = $derived(p.items.filter((i) => i.status === "suggested" && !e.doubts.has(i.id) && (!e.typeId || i.typeId === e.typeId)));
 
   function key(ev: KeyboardEvent) {
     if (ev.target instanceof HTMLElement && ev.target.matches("input, textarea, select, [role=grid], dialog *")) return;
@@ -137,11 +139,12 @@
         <b>{e.waiting.length} to review</b>
         <button class="small" onclick={() => go(-1)} aria-label="Previous">‹</button><button class="small" onclick={() => go(1)} aria-label="Next">›</button>
         {#if now}
-          <span class="cut">{now.tag || p.types.find((t) => t.id === now.typeId)?.name}{now.score ? `, ${Math.round(now.score * 100)}%` : ""}{now.flags?.includes("no-tag") ? ", no tag" : ""}{now.flags?.includes("no-symbol") ? ", no symbol" : ""}</span>
+          <span class="cut">{now.tag || p.types.find((t) => t.id === now.typeId)?.name}{now.score ? `, ${Math.round(now.score * 100)}%` : ""}{nowDoubts.length ? `. ${nowDoubts.map((d) => d.text).join(". ")}` : ""}</span>
+          {#if meant}<button class="small" title="Correct its tag. The drawing's is kept beside it" onclick={() => e.retag(now.id, meant)}>Make it {meant}</button>{/if}
           <button class="small primary" onclick={() => answer(true)}>Adopt (A)</button><button class="small" onclick={() => answer(false)}>Reject (R)</button>
         {/if}
         <span class="grow"></span>
-        {#if sure.length}<button class="small" title="Those with nothing flagged" onclick={() => { e.answer(sure.map((i) => i.id), true); e.picked = []; }}>Adopt {sure.length === e.waiting.length ? `all ${sure.length}` : `the ${sure.length} unflagged`}</button>{/if}
+        {#if sure.length}<button class="small" title="Those with nothing doubtful about them" onclick={() => { e.answer(sure.map((i) => i.id), true); e.picked = []; }}>Adopt {sure.length === e.waiting.length ? `all ${sure.length}` : `the ${sure.length} unflagged`}</button>{/if}
         {#if everywhere.length > sure.length}<button class="small" title="Those with nothing flagged, on every sheet of the project" onclick={() => { e.answer(everywhere.map((i) => i.id), true); e.picked = []; }}>Adopt {everywhere.length} on every sheet</button>{/if}
         <button class="small" onclick={() => { e.answer(e.waiting.map((i) => i.id), false); e.picked = []; }}>Reject {e.waiting.length === sure.length ? "all" : "the rest"}</button>
       </div>

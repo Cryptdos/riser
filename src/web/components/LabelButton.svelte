@@ -6,7 +6,7 @@
   let { icon, label, title = "", active = false, disabled = false, badge = null, keycap = "", onclick }: { icon: IconName; label: string; title?: string; active?: boolean; disabled?: boolean; badge?: { text: string; level: "error" | "warn" } | null; keycap?: string; onclick: () => void } = $props();
 </script>
 
-<button class="lb" class:active {disabled} {title} aria-pressed={active} {onclick}>
+<button class="lb" class:active {disabled} title={title || label} aria-label={label} aria-pressed={active} {onclick}>
   <Icon name={icon} size={16} /><span class="word">{label}</span>
   {#if badge}<span class="badge {badge.level}">{badge.text}</span>{/if}
   {#if keycap}<span class="keycap" aria-hidden="true">{keycap}</span>{/if}

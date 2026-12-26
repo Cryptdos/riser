@@ -16,7 +16,7 @@ if (!chrome) throw new Error("No Chrome found: set CHROME to its path");
 const dir = await mkdtemp(join(tmpdir(), "riser-ui-"));
 const port = 4950;
 const root = `http://127.0.0.1:${port}`;
-const run = () => Bun.spawn([...(process.env.RISER ? [process.env.RISER] : ["bun", "src/server/main.ts"]), "--port", String(port), "--projects", join(dir, "projects"), "--no-open"], { stdout: "ignore", stderr: "inherit" });
+const run = () => Bun.spawn([...(process.env.RISER ? [process.env.RISER] : ["bun", "src/server/main.ts"]), "--port", String(port), "--projects", join(dir, "projects"), "--no-open"], { stdout: "ignore", stderr: "inherit", env: { ...process.env, RISER_RELEASES: "" } });
 let server = run();
 const browser = await puppeteer.launch({ executablePath: chrome, headless: true, args: ["--no-sandbox"], defaultViewport: { width: 1600, height: 900 } });
 let failed = 0;
@@ -69,8 +69,14 @@ try {
   /** A row of a property grid, by its name: the last of them, as a type's cables have the same names. */
   const prop = (label: string, value: string | boolean) =>
     pg.evaluate((label, value) => {
-      const row = [...document.querySelectorAll<HTMLElement>(".pgrid .row")].filter((x) => x.querySelector("label")!.textContent === label && x.querySelector("input, select, textarea")).at(-1);
+      const row = [...document.querySelectorAll<HTMLElement>(".pgrid .row")].filter((x) => x.querySelector("label")!.textContent === label && x.querySelector("input, select, textarea, .choices")).at(-1);
       if (!row) throw new Error(`No ${label} in the properties`);
+      const choice = [...row.querySelectorAll<HTMLButtonElement>(".choices button")];
+      if (choice.length) {
+        const b = choice.find((b) => b.innerText.trim().startsWith(value as string));
+        if (!b) throw new Error(`No ${value} for ${label}`);
+        return b.click();
+      }
       const x = row.querySelector<HTMLInputElement | HTMLSelectElement>("input, select, textarea")!;
       if (x instanceof HTMLSelectElement) x.value = [...x.options].find((o) => o.text.trim().startsWith(value as string))!.value;
       else if (typeof value === "boolean") x.checked = value;
@@ -399,7 +405,7 @@ try {
     await shot("points");
     await click("Check");
     await Bun.sleep(100);
-    ok("Check lists by kind", await pg.evaluate(() => [...document.querySelectorAll(".ck h4")].map((x) => (x as HTMLElement).innerText).includes("Estimate")));
+    ok("Check lists by kind", await pg.evaluate(() => [...document.querySelectorAll(".ck .gh b")].map((x) => (x as HTMLElement).innerText).includes("Estimate")));
     await shot("check");
     await click("Check");
     // Your company, once for every project.
@@ -460,11 +466,124 @@ try {
   await pg.goto(`${root}/#/`);
   await pg.waitForSelector(".tri[aria-expanded]");
   await pg.click("[aria-label^='Several pages']");
-  ok("sheets listed under their project", await pg.$$eval("tr.sheet", (x) => x.length), 3);
+  ok("sheets listed under their project", await pg.$$eval("a.sheet", (x) => x.length), 3);
   await shot("projects");
-  await pg.evaluate(() => ([...document.querySelectorAll("tr.sheet a")][1] as HTMLElement).click());
+  await pg.evaluate(() => ([...document.querySelectorAll("a.sheet")][1] as HTMLElement).click());
   await pg.waitForSelector("footer");
   ok("and opened from there", await pg.$eval("footer", (x) => (x as HTMLElement).innerText.includes("Sheet 2 / 3")));
+  // A drawing with mistakes in it: all of it taken off, what's doubtful said, and each put right by hand.
+  const wrong = { "VAV-01-002": "VAV-01-001", "VAV-01-003": "VAB-01-003" };
+  await start("Messy", await write("messy.pdf", await sheet({ tags: wrong })));
+  await click("VAV-*", ".browser button");
+  await idle();
+  await example(VAVS[0]!.x, VAVS[0]!.y);
+  ok("every one found, however it's tagged", await review(), "5 to review");
+  ok("only what's sure offered together", await pg.evaluate(() => [...document.querySelectorAll<HTMLElement>(".review button")].some((b) => b.innerText === "Adopt the 1 unflagged")));
+  let m = await state();
+  const nth = (n: number) => m.items.find((i) => Math.hypot(i.x - VAVS[n]!.x, i.y - VAVS[n]!.y) < 12)!;
+  const press = async (n: number) => { m = await state(); await pg.mouse.click(...(await on(nth(n).x, nth(n).y))); await Bun.sleep(200); };
+  await press(2);
+  ok("a misspelt tag's meaning offered", await pg.evaluate(() => document.querySelector<HTMLElement>(".review")!.innerText.includes("Make it VAV-01-003")));
+  ok("and suggested beside its tag, as Ferrule suggests", await pg.$eval(".pgrid .sugg", (x) => (x as HTMLElement).innerText), "suggested VAV-01-003");
+  await shot("messy");
+  await click("Make it VAV-01-003", ".review button");
+  ok("the drawing's own kept beside it", await says("Drawing says"), "VAB-01-003");
+  await press(1);
+  await prop("Tag", "VAV-01-002");
+  await press(4);
+  await prop("Tag", "VAV-01-005");
+  await click("Variable air volume box", ".browser button");
+  await click("Adopt all 5", ".review button");
+  await click("Variable air volume box", ".browser button");
+  const seen = () => m.items.filter((i) => i.status !== "rejected").map((i) => [i.tag, i.printed ?? null, i.status]).sort();
+  const want = [["VAV-01-001", null, "adopted"], ["VAV-01-002", "VAV-01-001", "adopted"], ["VAV-01-003", "VAB-01-003", "adopted"], ["VAV-01-004", null, "adopted"], ["VAV-01-005", "", "adopted"]];
+  m = await state();
+  ok("corrected", seen(), want);
+  await click("Find on this sheet");
+  await idle();
+  m = await state();
+  ok("and still so after another search", seen(), want);
+  await click("Check", "header button");
+  ok("Check lists what was corrected", await pg.evaluate(() => document.querySelector<HTMLElement>("[role=dialog][aria-label=Check]")!.innerText.includes("VAB-01-003 is VAV-01-003")));
+  await shot("messy-check");
+  await click("Check", "header button");
+  await click("Grid", "header button");
+  await pg.type("[aria-label='Find in Items']", "VAV-01-00");
+  await pg.type("[aria-label='Replace with']", "VAV-L1-00");
+  await click("Replace 5");
+  m = await state();
+  ok("tags replaced together, as one to undo", m.items.map((i) => i.tag).sort(), ["VAV-L1-001", "VAV-L1-002", "VAV-L1-003", "VAV-L1-004", "VAV-L1-005"]);
+  await shot("messy-grid");
+  await pg.evaluate(() => (document.activeElement as HTMLElement)?.blur());
+  await keys("Control", "z");
+  m = await state();
+  ok("undone", seen(), want);
+  await bench("Drawings");
+  await cell("EX-M-101", "title");
+  const [again] = await Promise.all([pg.waitForFileChooser(), pg.evaluate(() => [...document.querySelectorAll("button")].find((b) => b.innerText.startsWith("New revision"))!.dispatchEvent(new MouseEvent("click", { bubbles: true })))]);
+  await again.accept([await write("messy2.pdf", await sheet({ rev: "P2", tags: { "VAV-01-003": "VAB-01-003" } }))]);
+  await idle();
+  m = await state();
+  ok("a new revision keeps the corrections, and drops one the designer made too", seen(), [want[0], ["VAV-01-002", null, "adopted"], ...want.slice(2)]);
+  // Ferrule's flag on a doubtful cell: what's wrong, and what it may be, to use.
+  await bench("Takeoff");
+  await pg.waitForSelector(".dgrid");
+  await pg.$eval("[aria-label='Find in Items']", (x) => { (x as HTMLInputElement).value = ""; x.dispatchEvent(new Event("input", { bubbles: true })); });
+  await cell("VAV-01-004", "tag");
+  await pg.keyboard.type("VAV-01-003");
+  await pg.keyboard.press("Enter");
+  await Bun.sleep(300);
+  await cell("VAV-01-003", "tag");
+  ok("a repeated tag flagged under its cell, with what it may be", await pg.evaluate(() => document.querySelector<HTMLElement>(".cellflag")?.innerText.includes("You may want VAV-01-004")));
+  await shot("messy-flag");
+  await click("Use it", ".cellflag button");
+  m = await state();
+  ok("and used", m.items.map((i) => i.tag).sort(), ["VAV-01-001", "VAV-01-002", "VAV-01-003", "VAV-01-004", "VAV-01-005"]);
+  // Renumber, as Ferrule's: every change seen first, then applied as one to undo.
+  await click("Renumber…", ".dgrid button");
+  await pg.waitForSelector("#rn-pattern");
+  await pg.$eval("#rn-pattern", (x) => { (x as HTMLInputElement).value = "VAV-L1-###"; x.dispatchEvent(new Event("input", { bubbles: true })); });
+  await Bun.sleep(200);
+  ok("every change shown before it's made", await pg.$$eval("[aria-label=Renumber] tbody tr", (x) => x.length), 5);
+  await shot("renumber");
+  await click("Apply 5 changes");
+  m = await state();
+  ok("renumbered, what the drawing says kept", [m.items.map((i) => i.tag).sort(), m.items.filter((i) => i.printed === "VAB-01-003").length], [["VAV-L1-001", "VAV-L1-002", "VAV-L1-003", "VAV-L1-004", "VAV-L1-005"], 1]);
+  await pg.evaluate(() => (document.activeElement as HTMLElement)?.blur());
+  await keys("Control", "z");
+  m = await state();
+  ok("and undone as one", m.items.map((i) => i.tag).sort(), ["VAV-01-001", "VAV-01-002", "VAV-01-003", "VAV-01-004", "VAV-01-005"]);
+  // Everything exported from one menu.
+  await click("Export", "header button");
+  ok("the lists and the project as one file, from Export", await pg.$eval(".menu", (x) => ["Takeoff", "Cable to order", "Points for Ferrule", "Estimate", "The whole project, as one file"].every((w) => (x as HTMLElement).innerText.includes(w))));
+  await pg.keyboard.press("Escape");
+  // Its backups: one made into a new project, this one left as it is.
+  await click("", "header [aria-label=Backups]");
+  await pg.waitForFunction(() => document.querySelector("[aria-label='Backups of Messy']")?.textContent?.includes("Restore…"));
+  await shot("backups");
+  await click("Restore…", "[aria-label='Backups of Messy'] button");
+  await click("Restore as a new project");
+  await pg.waitForFunction(() => document.querySelector("[aria-label='Backups of Messy']")?.textContent?.includes("is made"));
+  ok("a backup restored as a new project", await pg.$eval("[aria-label='Backups of Messy'] .note a", (x) => (x as HTMLElement).innerText), "Open it");
+  await click("", "[aria-label='Close Backups of Messy']");
+  // Saved as one file, and opened from the list of projects.
+  const one = await write("Messy.riser", new Uint8Array(await (await fetch(`${root}/api/projects/${await id()}/file`)).arrayBuffer()));
+  // Deleted, and put back.
+  await pg.goto(`${root}/#/`);
+  await pg.waitForSelector(".card .pic img");
+  await (await pg.$("input[aria-label='Open a file']"))!.uploadFile(one);
+  await pg.waitForFunction(() => location.hash.startsWith("#/p/Messy-"));
+  await pg.waitForSelector(".viewer, .drop, footer");
+  ok("a project saved as one file opened again, with its drawings", [(await state()).items.length, await pg.$eval("input.name", (x) => (x as HTMLInputElement).value)], [5, "Messy"]);
+  await pg.goto(`${root}/#/`);
+  await pg.waitForSelector(".card .pic img");
+  await click("", "[aria-label='More for Messy']");
+  await click("Delete", ".menu button");
+  await pg.waitForFunction(() => document.body.innerText.includes("Deleted projects…"));
+  await click("Deleted projects");
+  await click("Put back");
+  await pg.waitForSelector("[aria-label='More for Messy']");
+  ok("a deleted project put back", await pg.$$eval(".card", (x) => x.length), 7);
   await start("Scan", await write("scan.pdf", await sheet({ text: false })));
   ok("told it has no text", await pg.evaluate(() => document.body.innerText.includes("no text to read")));
   await click("+ Device");

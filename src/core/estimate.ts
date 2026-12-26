@@ -2,6 +2,7 @@
  * What it comes to, as an estimator sets it out: sections of lines, each a quantity at a rate built up from materials,
  * labour, plant and work let to others, then overheads, contingency, profit and any discount on the whole.
  */
+import { printedOf } from "./tags";
 import { type Price, type Project, adopted, sheetName } from "./model";
 import { type CableTotal, cableTotals, computeRuns, containmentTotals, metres, orderBySheet, routeLengths } from "./runs";
 import { pointRows, pointTotals } from "./points";
@@ -188,10 +189,10 @@ export function takeoffCsv(p: Project): string {
   const sheets = new Map(p.sheets.map((s) => [s.id, s]));
   const types = new Map(p.types.map((t) => [t.id, t]));
   return toCsv(
-    ["Type", "Tag", "Drawing", "Revision", "On the drawing", "Note"],
+    ["Type", "Tag", "Drawing", "Revision", "On the drawing", "Drawing says", "Note"],
     adopted(p).sort((a, b) => types.get(a.typeId)!.name.localeCompare(types.get(b.typeId)!.name) || a.tag.localeCompare(b.tag, "en", { numeric: true })).map((i) => {
       const s = sheets.get(i.sheetId)!;
-      return [types.get(i.typeId)!.name, i.tag, sheetName(s), s.rev, i.added ? "No, added" : "Yes", i.note];
+      return [types.get(i.typeId)!.name, i.tag, sheetName(s), s.rev, i.added ? "No, added" : "Yes", printedOf(i), i.note];
     }),
   );
 }

@@ -18,12 +18,12 @@
     key: t.id,
     head: { label: t.name || t.code, swatch: t.colour, sub: `${t.points.length} ${t.points.length === 1 ? "point" : "points"} on each of ${count(t.id)}`, right: `${t.points.length * count(t.id)}` },
     empty: { hint: "Name another point…", cols: ["name", "io", "signal"] },
-    rows: t.points.map((q) => ({ id: q.id, del: true, cells: { name: { text: q.name, edit: true, strong: true }, io: { text: q.io, edit: true }, signal: { text: q.net ? "Network" : q.signal, edit: true }, protocol: { text: q.net ? t.protocol : "", edit: !!q.net, warn: !!q.net && !t.protocol, title: "The type's own: the same for all its points on the network" }, system: { text: t.system, edit: true, title: "The type's own" }, total: { text: String(count(t.id)), by: count(t.id) } } })),
+    rows: t.points.map((q) => ({ id: q.id, del: true, cells: { name: { text: q.name, edit: true, strong: true }, io: { text: q.io, edit: true, badge: q.io }, signal: { text: q.net ? "Network" : q.signal, edit: true, ...(q.net ? { chip: { text: "Network", title: "Read over the network, not wired" } } : {}) }, protocol: { text: q.net ? t.protocol : "", edit: !!q.net, warn: !!q.net && !t.protocol, title: "The type's own: the same for all its points on the network" }, system: { text: t.system, edit: true, title: "The type's own" }, total: { text: String(count(t.id)), by: count(t.id) } } })),
   })));
   const scheduleGroups = $derived.by((): GGroup[] => totals.map((t) => ({
     key: t.panel || "none",
     head: { label: t.panel || "No outstation yet", sub: `${t.wired + t.net} points: ${t.AI} AI, ${t.DI} DI, ${t.DO} DO, ${t.AO} AO, ${t.net} on the network`, warn: !t.panel },
-    rows: rows.flatMap((r, i) => (r.panel === t.panel ? [{ id: `${r.itemId}:${i}`, cells: { tag: { text: r.tag, strong: true }, device: { text: r.description }, system: { text: r.system }, point: { text: r.point }, io: { text: r.io }, signal: { text: r.net ? "Network" : r.signal }, protocol: { text: r.protocol }, sheet: { text: r.sheet } } }] : [])),
+    rows: rows.flatMap((r, i) => (r.panel === t.panel ? [{ id: `${r.itemId}:${i}`, cells: { tag: { text: r.tag, strong: true }, device: { text: r.description }, system: { text: r.system }, point: { text: r.point }, io: { text: r.io, badge: r.io }, signal: { text: r.net ? "Network" : r.signal, ...(r.net ? { chip: { text: "Network", title: "Read over the network, not wired" } } : {}) }, protocol: { text: r.protocol }, sheet: { text: r.sheet } } }] : [])),
   })));
   /** A point set right: a signal its type of IO takes, or the network. */
   function put(q: Point, col: string, v: string): boolean {
@@ -67,7 +67,7 @@
 {#if view === "types"}
   <DataGrid
     label="Points on each type" store="points" groups={typeGroups} {tools} oncells={set}
-    cols={[{ key: "name", label: "Point", w: 240 }, { key: "io", label: "Type", w: 60 }, { key: "signal", label: "Signal", w: 120 }, { key: "protocol", label: "Protocol", w: 130 }, { key: "system", label: "System", w: 130 }, { key: "total", label: "In the job", w: 80, num: true }]}
+    cols={[{ key: "name", label: "Point", w: 240, series: true }, { key: "io", label: "Type", w: 64, drop: true }, { key: "signal", label: "Signal", w: 120, drop: true }, { key: "protocol", label: "Protocol", w: 130, drop: true }, { key: "system", label: "System", w: 130 }, { key: "total", label: "In the job", w: 80, num: true }]}
     choices={(r, c) => (c === "io" ? IOS : c === "signal" ? ["Network", ...(SIGNALS[(r?.cells.io?.text as Io) ?? "AI"] ?? SIGNALS.AI)] : c === "protocol" ? ["BACnet MS/TP", "BACnet/IP", "Modbus RTU", "Modbus TCP", "KNX", "M-Bus", "DALI", "LonWorks"] : undefined)}
     onempty={(g, v) => {
       const q: Point = { id: newId(), name: v.name ?? "New point", io: "AI", signal: SIGNALS.AI[0]! };

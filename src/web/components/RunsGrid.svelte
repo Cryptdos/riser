@@ -172,7 +172,7 @@
 {#if view === "cables"}
   <DataGrid
     label="Cable runs" store="runs" folded groups={cableGroups} {tools} oncells={set}
-    cols={[{ key: "from", label: "From", w: 120 }, { key: "to", label: "To", w: 130 }, { key: "loop", label: "Loop", w: 110 }, { key: "as", label: "Run as", w: 82 }, { key: "cable", label: "Cable", w: 170 }, { key: "sheet", label: "Sheet", w: 130 }, { key: "way", label: "Route", w: 90 }, { key: "len", label: "Route m", w: 72, num: true }, { key: "on", label: "On containment m", w: 118, num: true }, { key: "allow", label: "Allowance m", w: 88, num: true }, { key: "qty", label: "Cables", w: 60, num: true }, { key: "total", label: "Total m", w: 72, num: true }]}
+    cols={[{ key: "from", label: "From", w: 120 }, { key: "to", label: "To", w: 130 }, { key: "loop", label: "Loop", w: 110 }, { key: "as", label: "Run as", w: 90, drop: true }, { key: "cable", label: "Cable", w: 170, drop: true }, { key: "sheet", label: "Sheet", w: 130 }, { key: "way", label: "Route", w: 90 }, { key: "len", label: "Route m", w: 72, num: true }, { key: "on", label: "On containment m", w: 118, num: true }, { key: "allow", label: "Allowance m", w: 88, num: true }, { key: "qty", label: "Cables", w: 60, num: true }, { key: "total", label: "Total m", w: 72, num: true }]}
     choices={(_, c) => (c === "cable" ? p.cables.map((x) => x.name) : c === "as" ? Object.values(LOOPS) : undefined)}
     ondelete={(rows) => e.edit((p) => { p.runs = p.runs.filter((r) => !rows.some((x) => x.id === `free:${r.id}`)); p.loops = p.loops.filter((l) => !rows.some((x) => x.id === `loop:${l.id}`)); })}
     selected={e.runKey ? [!legs && at?.loopId ? `loop:${at.loopId}` : e.runKey] : []}
@@ -189,7 +189,7 @@
 {:else if view === "containment"}
   <DataGrid
     label="Containment routes" store="routes" groups={routeGroups} {tools} oncells={set}
-    cols={[{ key: "name", label: "Name", w: 160 }, { key: "kind", label: "Containment", w: 180 }, { key: "sheet", label: "Sheet", w: 150 }, { key: "allow", label: "Rises and drops m", w: 120, num: true }, { key: "len", label: "Length m", w: 90, num: true }, { key: "most", label: "Most cables", w: 90, num: true }]}
+    cols={[{ key: "name", label: "Name", w: 160 }, { key: "kind", label: "Containment", w: 180, drop: true }, { key: "sheet", label: "Sheet", w: 150 }, { key: "allow", label: "Rises and drops m", w: 120, num: true }, { key: "len", label: "Length m", w: 90, num: true }, { key: "most", label: "Most cables", w: 90, num: true }]}
     choices={(_, c) => (c === "kind" ? p.containment.map((x) => x.name) : undefined)}
     ondelete={(rows) => e.edit((p) => (p.routes = p.routes.filter((r) => !rows.some((x) => x.id === r.id))))}
     selected={e.routeId ? [e.routeId] : []}
@@ -199,7 +199,7 @@
 {:else}
   <DataGrid
     label="Cable and containment types" store="kinds" groups={kindGroups} {tools} oncells={set}
-    cols={[{ key: "name", label: "Name", w: 240 }, { key: "supply", label: "Material £/m", w: 90, num: true }, { key: "hours", label: "Hours per 100 m", w: 105, num: true }, { key: "waste", label: "Wastage %", w: 76, num: true }, { key: "bus", label: "Most on a loop", w: 98, num: true }, { key: "drum", label: "Drum m", w: 64, num: true }, { key: "by", label: "Put up", w: 95 }, { key: "colour", label: "Colour", w: 76 }, { key: "m", label: "Measured m", w: 90, num: true }, { key: "order", label: "To order m", w: 85, num: true }]}
+    cols={[{ key: "name", label: "Name", w: 240 }, { key: "supply", label: "Material £/m", w: 90, num: true }, { key: "hours", label: "Hours per 100 m", w: 105, num: true }, { key: "waste", label: "Wastage %", w: 76, num: true }, { key: "bus", label: "Most on a loop", w: 98, num: true }, { key: "drum", label: "Drum m", w: 64, num: true }, { key: "by", label: "Put up", w: 95, drop: true }, { key: "colour", label: "Colour", w: 76 }, { key: "m", label: "Measured m", w: 90, num: true }, { key: "order", label: "To order m", w: 85, num: true }]}
     choices={(_, c) => (c === "by" ? ["In our price", "By others"] : undefined)}
     onempty={(g, v) => {
       const id = newId();

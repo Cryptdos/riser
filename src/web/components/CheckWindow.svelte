@@ -3,6 +3,7 @@
   import type { Editor } from "../editor.svelte";
   import { sheetName } from "../../core/model";
   import type { Check } from "../../core/checks";
+  import { look, looks } from "../ui.svelte";
   import FloatBox from "./FloatBox.svelte";
 
   let { e, onclose, oncompany }: { e: Editor; onclose: () => void; oncompany: () => void } = $props();
@@ -10,16 +11,23 @@
   let level = $state<"all" | Check["level"]>("all");
   let only = $state("");
   let q = $state("");
+  let shut = $state.raw(new Set<string>());
+  const fold = (k: string) => {
+    const next = new Set(shut);
+    if (!next.delete(k)) next.add(k);
+    shut = next;
+  };
   const LEVELS = [["all", "All"], ["stop", "Errors"], ["warn", "Warnings"], ["note", "Info"]] as const;
   const WORD = { stop: "Error", warn: "Warning", note: "Info" };
   const sheetOf = (c: Check) => c.sheetId ?? (() => { const on = new Set(c.itemIds?.map((id) => e.project.items.find((i) => i.id === id)?.sheetId)); return on.size === 1 ? ([...on][0] ?? "") : ""; })();
   const keyOf = (c: Check) => (by === "kind" ? c.about : sheetOf(c));
-  const found = $derived(e.checks.filter((c) => c.text.toLowerCase().includes(q.trim().toLowerCase())));
+  const found = $derived(e.checks.filter((c) => (!looks.hideInfo || c.level !== "note") && c.text.toLowerCase().includes(q.trim().toLowerCase())));
   const levelled = $derived(level === "all" ? found : found.filter((c) => c.level === level));
   const side = $derived(by === "kind" ? (["Drawings", "Takeoff", "Runs", "Points", "Estimate", "Bid"] as string[]).map((k) => ({ key: k, name: k })) : [...e.project.sheets.map((s) => ({ key: s.id, name: sheetName(s) })), { key: "", name: "No one sheet" }]);
   const n = (key: string) => levelled.filter((c) => keyOf(c) === key).length;
   const groups = $derived(side.filter((s) => (!only || only === `k${s.key}`) && n(s.key)));
   const count = (l: string) => (l === "all" ? found.length : found.filter((c) => c.level === l).length);
+  const sums = (key: string) => LEVELS.slice(1).flatMap(([l, name]) => { const k = levelled.filter((c) => keyOf(c) === key && c.level === l).length; return k ? [`${k} ${(k === 1 ? name.replace(/s$/, "") : name).toLowerCase()}`] : []; }).join(", ");
   const can = (c: Check) => !!(c.itemIds?.length || c.sheetId || c.tab);
   function show(c: Check) {
     if (c.itemIds?.length) e.show(c.itemIds);
@@ -40,11 +48,15 @@
     </div>
     <div class="main">
       <input type="search" placeholder="Find a tag, words or a sheet…" aria-label="Find in Check" bind:value={q} />
-      <div class="chips" style="margin: 8px 0">{#each LEVELS as [k, name] (k)}<button class="chip" class:red={k === "stop"} class:amber={k === "warn"} class:on={level === k} disabled={k !== "all" && !count(k)} onclick={() => (level = k)}>{name} <b>{count(k)}</b></button>{/each}</div>
+      <div class="chips" style="margin: 8px 0">{#each LEVELS as [k, name] (k)}<button class="chip" class:red={k === "stop"} class:amber={k === "warn"} class:on={level === k} disabled={k !== "all" && !count(k)} onclick={() => (level = k)}>{name} <b>{count(k)}</b></button>{/each}
+        <span class="grow"></span>
+        {#if groups.length > 1}<button class="chip" onclick={() => (shut = shut.size ? new Set() : new Set(groups.map((g) => g.key)))}>{shut.size ? "Expand all" : "Collapse all"}</button>{/if}
+        <label class="row"><input type="checkbox" style="margin: 0" checked={looks.hideInfo} onchange={(ev) => { look({ hideInfo: ev.currentTarget.checked }); if (level === "note") level = "all"; }} />Hide info</label>
+      </div>
       {#each groups as g (g.key)}
-        <h4>{g.name}</h4>
-        {#each levelled.filter((c) => keyOf(c) === g.key) as c (c.text)}
-          <div class="line"><span class="pill" class:red={c.level === "stop"} class:amber={c.level === "warn"}>{WORD[c.level]}</span><span class="grow">{c.text}</span>{#if can(c)}<button class="small" onclick={() => show(c)}>Show</button>{/if}</div>
+        <button class="gh" aria-expanded={!shut.has(g.key)} onclick={() => fold(g.key)}><span class="tri">{shut.has(g.key) ? "▸" : "▾"}</span><b>{g.name}</b><span class="muted">{sums(g.key)}</span></button>
+        {#each shut.has(g.key) ? [] : levelled.filter((c) => keyOf(c) === g.key) as c (c.text)}
+          <div class="line"><span class="pill" class:red={c.level === "stop"} class:amber={c.level === "warn"}>{WORD[c.level]}</span><span class="grow">{c.text}</span>{#if c.fix}{@const f = c.fix}<button class="small" title="Correct its tag. The drawing's is kept beside it" onclick={() => e.retag(f.id, f.tag)}>Make it {f.tag}</button>{/if}{#if can(c)}<button class="small" onclick={() => show(c)}>Show</button>{/if}</div>
         {/each}
       {:else}<p class="muted">{e.checks.length ? "Nothing found." : "Nothing to look at."}</p>{/each}
       <p class="limits">Check compares the project with itself. It doesn't verify the count against the drawing: that's for whoever adopts it.</p>
@@ -58,7 +70,10 @@
   .side .chips { margin-bottom: 8px; }
   .main { overflow: auto; min-height: 0; }
   .main input { width: 100%; }
-  h4 { margin: 10px 0 2px; color: var(--text); font-size: 13px; }
+  .gh { display: flex; gap: 5px; align-items: baseline; width: 100%; margin-top: 6px; padding: 3px 0; border: 0; border-radius: 0; background: none; text-align: left; }
+  .gh:hover { background: var(--hover); }
+  .tri { width: 12px; color: var(--text-3); }
+  label { font-size: 12.5px; white-space: nowrap; }
   .line { display: flex; gap: 9px; align-items: baseline; padding: 5px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
   .chip.red, .pill.red { background: var(--error-bg); color: var(--error); }
   .chip.amber, .pill.amber { background: var(--warn-bg); color: var(--warn); }

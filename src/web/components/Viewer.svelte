@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { corrected } from "../../core/tags";
   /** The sheet, drawn by pdf.js, with the takeoff over it. */
   import type { Editor } from "../editor.svelte";
   import { type Item, type Pt, type Rect, type Route, type Sheet, newId, rectOf } from "../../core/model";
@@ -6,7 +7,7 @@
   import { type Run, lengthOf } from "../../core/runs";
   import { untrack } from "svelte";
   import { openPage, paint } from "../pdf";
-  import { say } from "../ui.svelte";
+  import { looks, say } from "../ui.svelte";
   import { scaleBar, scaleWords } from "../scalebar";
   import Menu, { type MenuItem } from "./Menu.svelte";
 
@@ -177,6 +178,31 @@
       band = null;
     }
   });
+
+  // The overview: the whole sheet, small, and the part of it in sight. There's none while it's all in sight.
+  let small = $state<HTMLCanvasElement>();
+  const OVER = $derived.by(() => { const k = Math.min(190 / sheet.w, 140 / sheet.h); return { k, w: Math.round(sheet.w * k), h: Math.round(sheet.h * k) }; });
+  const seen = $derived.by(() => {
+    const [x0, y0] = [Math.max(0, (left - view.x) / view.k), Math.max(0, -view.y / view.k)];
+    const [x1, y1] = [Math.min(sheet.w, (size.w - right - view.x) / view.k), Math.min(sheet.h, (size.h - view.y) / view.k)];
+    if (sheet.w * view.k <= size.w && sheet.h * view.k <= size.h) return undefined;
+    return { x: x0 * OVER.k, y: y0 * OVER.k, w: Math.max(4, (x1 - x0) * OVER.k), h: Math.max(4, (y1 - y0) * OVER.k) };
+  });
+  $effect(() => {
+    void baseK;
+    if (!small || drawing) return;
+    const c = small.getContext("2d")!;
+    c.imageSmoothingQuality = "high";
+    c.drawImage(base, 0, 0, small.width, small.height);
+  });
+  function goTo(ev: PointerEvent) {
+    ev.stopPropagation();
+    ev.preventDefault();
+    const el = ev.currentTarget as HTMLElement;
+    if (ev.type === "pointerdown") el.setPointerCapture(ev.pointerId);
+    const r = el.getBoundingClientRect();
+    view = { ...view, x: (size.w + left - right) / 2 - ((ev.clientX - r.left) / OVER.k) * view.k, y: size.h / 2 - ((ev.clientY - r.top) / OVER.k) * view.k };
+  }
 
   const local = (ev: { clientX: number; clientY: number }): Pt => {
     const r = box.getBoundingClientRect();
@@ -427,6 +453,7 @@
 >
   <canvas bind:this={base} class="sheet" style:transform="translate({view.x}px, {view.y}px) scale({view.k / baseK})" style:visibility={drawing ? "hidden" : "visible"}></canvas>
   {#if detail}<div class="detail" style:transform="translate({view.x + detail.x * view.k}px, {view.y + detail.y * view.k}px) scale({view.k / detail.k})" use:put={detail.c}></div>{/if}
+  <div class="paper" style:transform="translate({view.x}px, {view.y}px)" style:width="{sheet.w * view.k}px" style:height="{sheet.h * view.k}px"></div>
   {#if drawing}<div class="loading">Drawing the sheet…</div>{/if}
   <svg width={size.w} height={size.h}>
     <g transform="translate({view.x} {view.y}) scale({view.k})">
@@ -443,15 +470,15 @@
       {#each items as i (i.id)}
         {@const t = types.get(i.typeId)!}
         <g data-hit="item" data-id={i.id} class="item" class:wait={i.status === "suggested"} class:dim={!!e.typeId && i.typeId !== e.typeId && !picked.has(i.id)}>
-          <title>{label(i)}{i.score ? `, ${Math.round(i.score * 100)}% alike` : ""}</title>
+          <title>{label(i)}{corrected(i) ? `, drawn as ${i.printed}` : ""}{i.score ? `, ${Math.round(i.score * 100)}% alike` : ""}</title>
           {#if i.added}
             <path d="M{i.x} {i.y - 8}l8 8l-8 8l-8 -8Z" fill={t.colour} fill-opacity="0.75" stroke={t.colour} />
           {:else}
             <rect x={i.x - i.w / 2 - 2} y={i.y - i.h / 2 - 2} width={i.w + 4} height={i.h + 4} fill={t.colour} stroke={t.colour} />
           {/if}
-          {#if i.flags?.length}<circle cx={i.x + i.w / 2 + 2} cy={i.y - i.h / 2 - 2} r={4.5 * px} class="flag" />{/if}
+          {#if e.doubts.has(i.id)}<circle cx={i.x + i.w / 2 + 2} cy={i.y - i.h / 2 - 2} r={4.5 * px} class="flag" />{/if}
           {#if picked.has(i.id)}<rect class="picked" x={i.x - i.w / 2 - 5 * px - 2} y={i.y - i.h / 2 - 5 * px - 2} width={i.w + 10 * px + 4} height={i.h + 10 * px + 4} />{/if}
-          {#if view.k > 0.55 && (i.added || i.autoTag || picked.has(i.id))}<text x={i.x + i.w / 2 + 6 * px + 2} y={i.y + 4 * px} font-size={11 * px} fill={t.colour}>{label(i)}</text>{/if}
+          {#if view.k > 0.55 && (i.added || i.autoTag || i.printed !== undefined || picked.has(i.id))}<text x={i.x + i.w / 2 + 6 * px + 2} y={i.y + 4 * px} font-size={11 * px} fill={t.colour}>{label(i)}</text>{/if}
         </g>
       {/each}
       {#if bent && e.tool === "select"}
@@ -471,16 +498,26 @@
   <button class="scale" class:unset={!sheet.scale} style:left="{left + 14}px" style:bottom="{raise + 10}px" title={sheet.scale ? "This sheet's scale. Click to see or change it" : "Nothing on this sheet can be measured until its scale is set"} onpointerdown={(ev) => ev.stopPropagation()} onclick={() => { if (sheet.scale) { e.pick(); onprops(); } else e.tool = "scale"; }}>
     {#if bar}<span class="bar" style:width="{bar.px}px" data-m={bar.m}><i></i><i></i><i></i><i></i></span><b>{bar.m} m</b>{/if}<span class:warn={sheet.scale?.source !== "measured"}>{scaleWords(sheet)}</span>
   </button>
+  {#if looks.overview && !drawing && seen}
+    <div class="over" style:right="{right + 10}px" style:bottom="{raise + 10}px" style:width="{OVER.w}px" style:height="{OVER.h}px" title="The whole sheet. Press on it to go there" role="presentation" onpointerdown={goTo} onpointermove={(ev) => ev.buttons & 1 && goTo(ev)}>
+      <canvas bind:this={small} width={OVER.w * 2} height={OVER.h * 2}></canvas>
+      <i style:left="{seen.x}px" style:top="{seen.y}px" style:width="{seen.w}px" style:height="{seen.h}px"></i>
+    </div>
+  {/if}
   {#if real && mouse}<div class="length" style:left="{mouse.x * view.k + view.x + 14}px" style:top="{mouse.y * view.k + view.y + 14}px">{real}</div>{/if}
 </div>
 {#if menu}<Menu {...menu} onclose={() => (menu = null)} />{/if}
 
 <style>
-  .viewer { position: relative; overflow: hidden; height: 100%; background: var(--desk); touch-action: none; cursor: default; user-select: none; }
+  .viewer { position: relative; isolation: isolate; overflow: hidden; height: 100%; background: var(--desk); touch-action: none; cursor: default; user-select: none; }
   .viewer.cross { cursor: var(--draw-cursor), crosshair; }
   .viewer.panning { cursor: grabbing; }
   .sheet, .detail { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
   .sheet { box-shadow: 0 0 30px var(--shadow); }
+  .paper { position: absolute; left: 0; top: 0; background: var(--paper, #fff); mix-blend-mode: multiply; pointer-events: none; }
+  .over { position: absolute; z-index: 5; box-sizing: content-box; overflow: hidden; background: #fff; border: 1px solid var(--line-strong); border-radius: 4px; box-shadow: 0 2px 8px var(--shadow); cursor: pointer; }
+  .over canvas { display: block; width: 100%; height: 100%; }
+  .over i { position: absolute; border: 2px solid #1e6ee6; background: #1e6ee622; }
   svg { position: absolute; inset: 0; }
   svg * { vector-effect: non-scaling-stroke; }
   .loading { position: absolute; left: 50%; top: 45%; transform: translateX(-50%); color: var(--text-2); }

@@ -2,17 +2,16 @@ A takeoff tool for building services controls: count devices off PDF drawings, m
 
 **To run it:** unzip, then double-click `riser.exe`. It opens in your browser. It isn't signed, so Windows may ask before running it the first time.
 
-**New in 1.2**
+**New in 1.3**
 
-- **How a cable runs is up to you:** a separate run to each device, a daisy chain, a ring, or a shared radial that goes to one device with a link on to the next. Every one starts from the outstation. Pick devices on the drawing and right-click to put them on one ring.
-- **More cables to choose from,** including 2-core YY, and several to a device.
-- **Cable to order,** by type and by floor, with wastage and drums.
-- **The scale is always in view.** The scale bar keeps to round lengths, and Riser warns when a scale was set from too short a distance or doesn't agree with the title block.
-- **Drop in a whole proposal.** Riser finds the drawings in it and asks which pages to add.
-- **A better count:** a longer unit is no longer counted twice, tags written two ways are one type, and suggestions can be adopted on every sheet at once.
-- **Defaults rows** in the estimate for labour, wastage and profit.
-- **See the bid as you change it,** before exporting anything.
-- **One Riser at a time.** Opened again, it asks whether to close the one that's running, which saves first.
-- A high-contrast crosshair, and a right-click menu on the drawing.
+- **Drawings with mistakes in them are taken off as they are.** Every symbol is counted whatever its tag says, and Riser points out the doubtful ones: a tag used twice, one misspelt, one from another floor, one missing. Type over a tag to correct it: what the drawing says stays beside it, in the grid, in Check and in the bid pack, and the correction survives a new search and a new revision.
+- **Renumber,** as Ferrule does it: number a type, or the ones picked, in the order they read and to a pattern such as VAV-04-###, seeing every change before it's made.
+- **Ferrule's property grid:** its own drop-down lists, suggestions beside a value, a value from elsewhere shown faint with Reset where it's been set by hand, buttons on a heading such as + Cable, and stepping through several picked items.
+- **Ferrule's data grid:** a doubtful cell is flagged with what it may be ("You may want VAV-01-004: Use it"), drop-down columns show their ▾, IO types are coloured badges, Check's count is on each row, and there's Pick all and Fill down.
+- **Your data looked after:** the copies Riser keeps of a project can be restored as a new project from Backups; a project can be saved as one .riser file and opened on any other computer; deleted projects can be put back.
+- **Project cards** with a picture of the first sheet, what's waiting for review, and its sheets to open straight from the list.
+- **Export** gathers every CSV and the one-file project in one menu.
+- **Riser tells you when a newer one is out,** as Ferrule does, from GitHub's releases page. Nothing of yours is sent.
+- Ferrule's appearance settings (font, paper colour behind the drawing, buttons with names or icons), a sheet overview while zoomed in, windows that size from any edge, and Check grouped by kind.
 
-Projects from 1.0 and 1.1 open as they are: put the new `riser.exe` over the old one.
+Projects from 1.0, 1.1 and 1.2 open as they are: put the new `riser.exe` over the old one.

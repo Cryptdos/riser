@@ -9,6 +9,9 @@ import { ConfigFile } from "../src/server/access";
 import { createApp } from "../src/server/app";
 import { answerOf, question, riserAt } from "../src/server/handover";
 import { Library, Storage } from "../src/server/storage";
+import { UpdateCheck, newer } from "../src/server/updates";
+import { unzip, zip } from "../src/server/zip";
+import { deflateRawSync } from "node:zlib";
 import { H, W, sheet } from "./sheet";
 
 let dir: string;
@@ -78,6 +81,102 @@ describe("projects", () => {
     expect((await call(`/api/projects/${id}`, { method: "DELETE" })).status).toBe(200);
     expect(((await (await call("/api/projects")).json()) as unknown[]).length).toBe(0);
     expect((await readdir(join(dir, "projects"), { recursive: true })).some((f) => f.endsWith("project.json"))).toBe(true);
+    const gone = (await (await call("/api/deleted")).json()) as { id: string; name: string }[];
+    const mine = gone.find((d) => d.name === "Example: job / 1")!;
+    expect((await post("/api/deleted/restore", { id: `../${mine.id}` })).status).toBe(404);
+    expect(await (await post("/api/deleted/restore", { id: mine.id })).json()).toEqual({ id });
+    expect((await call(`/api/projects/${id}`)).status).toBe(200);
+  });
+});
+
+describe("one file, and backups", () => {
+  let a2: Awaited<ReturnType<typeof make>>;
+  const c2 = (path: string, init: RequestInit = {}) => call(path, init, me, a2);
+  let id = "";
+  let fileId = "";
+  let pdf: Uint8Array;
+  beforeAll(async () => {
+    const storage = new Storage(join(dir, "projects2"), 0);
+    await storage.init();
+    a2 = createApp({ storage, config, network: false, version: "test", library: new Library(join(dir, "library2.json")), assets: { get: () => null }, names: () => [], port: () => 4820 });
+    id = ((await (await c2("/api/projects", { method: "POST", body: JSON.stringify({ name: "Packed job" }) })).json()) as { id: string }).id;
+    pdf = await sheet({});
+    const f = (await (await c2(`/api/projects/${id}/drawings?name=Level.pdf`, { method: "POST", body: pdf as Uint8Array<ArrayBuffer> })).json()) as Project["files"][number];
+    fileId = f.id;
+    const p = (await (await c2(`/api/projects/${id}`)).json()) as Project;
+    await c2(`/api/projects/${id}`, { method: "PUT", body: JSON.stringify({ ...p, files: [f], sheets: [{ id: "s1", fileId: f.id, page: 1, number: "M-01", title: "Level 1", rev: "P1", w: W, h: H, exclude: [], history: [] }] }) }).then(async (r) => expect(r.status, await r.text()).toBe(200));
+    await Bun.sleep(1100);
+    const q = (await (await c2(`/api/projects/${id}`)).json()) as Project;
+    await c2(`/api/projects/${id}`, { method: "PUT", body: JSON.stringify({ ...q, client: "B" }) });
+  });
+  test("its backups listed newest first, and one restored as a new project with its drawings, the project left alone", async () => {
+    const b = (await (await c2(`/api/projects/${id}/backups`)).json()) as { keep: number; copies: { file: string; taken: string; sheets: number }[] };
+    expect(b.keep).toBe(30);
+    expect(b.copies.map((x) => x.sheets)).toEqual([1, 0]);
+    expect(b.copies[0]!.taken > b.copies[1]!.taken).toBe(true);
+    expect((await c2(`/api/projects/${id}/backups/restore`, { method: "POST", body: JSON.stringify({ file: "../project.json" }) })).status).toBe(404);
+    const r = await c2(`/api/projects/${id}/backups/restore`, { method: "POST", body: JSON.stringify({ file: b.copies[0]!.file, name: "Packed job 2026-12-26 10.00" }) });
+    expect(r.status).toBe(201);
+    const to = ((await r.json()) as { id: string }).id;
+    const p = (await (await c2(`/api/projects/${to}`)).json()) as Project;
+    expect(p.name).toBe("Packed job 2026-12-26 10.00");
+    expect(p.client).toBe("");
+    expect((await (await c2(`/api/projects/${to}/drawings/${fileId}`)).arrayBuffer()).byteLength).toBe(pdf.length);
+    expect(((await (await c2(`/api/projects/${id}`)).json()) as Project).client).toBe("B");
+  });
+  test("saved as one file, and opened again as a project of its own", async () => {
+    const r = await c2(`/api/projects/${id}/file`);
+    expect(r.headers.get("content-disposition")).toContain("Packed-job.riser");
+    const bytes = new Uint8Array(await r.arrayBuffer());
+    expect(new TextDecoder().decode(bytes.subarray(0, 2))).toBe("PK");
+    const names = unzip(bytes).map((e) => e.name);
+    expect(names).toEqual(["project.json", `drawings/${fileId}.pdf`]);
+    const up = await c2("/api/projects/upload?name=Packed-job.riser", { method: "POST", body: bytes as Uint8Array<ArrayBuffer> });
+    expect(up.status).toBe(201);
+    const to = ((await up.json()) as { id: string }).id;
+    expect(to).not.toBe(id);
+    const p = (await (await c2(`/api/projects/${to}`)).json()) as Project;
+    expect(p).toMatchObject({ name: "Packed job", client: "B" });
+    expect(p.sheets.length).toBe(1);
+    expect((await (await c2(`/api/projects/${to}/drawings/${fileId}`)).arrayBuffer()).byteLength).toBe(pdf.length);
+  });
+  test("what isn't a Riser file refused, and nothing in one written outside its project", async () => {
+    for (const body of ["not a zip at all", zip([{ name: "readme.txt", data: new TextEncoder().encode("hello") }])]) {
+      const r = await c2("/api/projects/upload?name=x.riser", { method: "POST", body: body as BodyInit });
+      expect(r.status).toBe(422);
+    }
+    const p = { ...newProject("Sneaky"), files: [{ id: "abcdef123", name: "a.pdf", size: 4, pages: 1, added: "" }] };
+    const bad = zip([{ name: "project.json", data: new TextEncoder().encode(JSON.stringify(p)) }, { name: "drawings/../../../evil.pdf", data: pdf }, { name: "drawings/abcdef123.pdf", data: new TextEncoder().encode("not a PDF") }]);
+    const r = await c2("/api/projects/upload?name=x.riser", { method: "POST", body: bad as Uint8Array<ArrayBuffer> });
+    expect(r.status).toBe(201);
+    const to = ((await r.json()) as { id: string }).id;
+    expect((await readdir(dir, { recursive: true })).some((f) => f.endsWith("evil.pdf"))).toBe(false);
+    expect((await c2(`/api/projects/${to}/drawings/abcdef123`)).status).toBe(404);
+  });
+  test("a zip read when it's deflated, and a damaged one refused", () => {
+    const text = new TextEncoder().encode("a point list ".repeat(200));
+    const packed = new Uint8Array(deflateRawSync(text));
+    const one = zip([{ name: "x.txt", data: packed }]);
+    // Made a deflated entry by hand: its method, sizes and check of what it holds.
+    const v = new DataView(one.buffer);
+    const cd = one.length - 22 - (46 + 5);
+    for (const [at, size] of [[8, 0], [cd + 10, 0]] as const) v.setUint16(at + size, 8, true);
+    for (const at of [14, cd + 16]) v.setUint32(at, Bun.hash.crc32(text) >>> 0, true);
+    for (const at of [22, cd + 24]) v.setUint32(at, text.length, true);
+    expect(new TextDecoder().decode(unzip(one)[0]!.data)).toBe("a point list ".repeat(200));
+    one[40] = one[40]! ^ 0xff;
+    expect(() => unzip(one)).toThrow();
+  });
+  test("whether a newer Riser is out", async () => {
+    expect([newer("1.3.0", "1.2.0"), newer("v1.10.0", "1.9.9"), newer("1.2.0", "1.2.0"), newer("1.4.0", "dev")]).toEqual([true, true, false, false]);
+    const rows = [{ tag_name: "v1.4.0-beta.1", html_url: "https://github.com/Cryptdos/riser/releases/tag/v1.4.0-beta.1", prerelease: true }, { tag_name: "v1.3.1", html_url: "https://github.com/Cryptdos/riser/releases/tag/v1.3.1" }, { tag_name: "v9.0.0", html_url: "https://example.com/" }, { tag_name: "v2.0.0", draft: true, html_url: "https://github.com/x" }];
+    const u = new UpdateCheck("1.3.0", "https://example.invalid/releases", async () => new Response(JSON.stringify(rows)));
+    await u.check();
+    expect(u.updates).toEqual({ any: { version: "1.4.0-beta.1", url: rows[0]!.html_url }, full: { version: "1.3.1", url: rows[1]!.html_url } });
+    expect(await (await c2("/api/updates")).json()).toEqual({ any: null, full: null });
+    const offline = new UpdateCheck("1.3.0", "https://example.invalid/releases", async () => { throw new Error("offline"); });
+    await offline.check();
+    expect(offline.updates).toEqual({ any: null, full: null });
   });
 });
 

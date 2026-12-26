@@ -1,8 +1,9 @@
 /** The open project: every change goes through `edit`, which keeps the undo and saves. */
-import { type Company, type DeviceType, type Item, type Loop, type LoopKind, type PdfFile, type Project, type Pt, type Sheet, newId, newType, nextColour, noCompany, tidyLoops } from "../core/model";
+import { type Company, type Doubt, type DeviceType, type Item, type Loop, type LoopKind, type PdfFile, type Project, type Pt, type Sheet, newId, newType, nextColour, noCompany, tidyLoops } from "../core/model";
 import { computeRuns, routeLengths } from "../core/runs";
 import { checks } from "../core/checks";
 import { adopt, mergeSuggestions, revise } from "../core/link";
+import { doubts, retag, settle } from "../core/tags";
 import { type Family, isGeneric, legendName, readTitleBlock } from "../core/text";
 import { cableMax, usualName } from "../core/presets";
 import { titleStrip } from "../core/strip";
@@ -36,6 +37,8 @@ export class Editor {
   pointer = $state.raw<Pt | null>(null);
   zoom = $state(0);
   gridPicked = $state(0);
+  /** Renumber's window, open on these (none: a type's on this sheet). */
+  renumbering = $state.raw<string[] | null>(null);
   savedAt = $state.raw<Date | null>(null);
   /** The company the bids are from, one for every project. */
   company = $state.raw<Company>(noCompany());
@@ -51,6 +54,8 @@ export class Editor {
 
   runs = $derived.by(() => computeRuns(this.project));
   checks = $derived.by(() => checks(this.project, this.company));
+  /** What's doubtful about each item, by its id. */
+  doubts = $derived.by(() => doubts(this.project));
   lengths = $derived.by(() => new Map(routeLengths(this.project, this.runs.runs).map((r) => [r.routeId, r])));
   sheet = $derived.by(() => this.project.sheets.find((s) => s.id === this.sheetId));
   type = $derived.by(() => this.project.types.find((t) => t.id === this.typeId));
@@ -58,7 +63,7 @@ export class Editor {
   waiting = $derived.by(() =>
     this.project.items
       .filter((i) => i.sheetId === this.sheetId && i.status === "suggested" && (!this.typeId || i.typeId === this.typeId))
-      .sort((a, b) => Number(!!b.flags?.length) - Number(!!a.flags?.length) || (a.score ?? 1) - (b.score ?? 1) || a.tag.localeCompare(b.tag, "en", { numeric: true })),
+      .sort((a, b) => Number(this.doubts.has(b.id)) - Number(this.doubts.has(a.id)) || (a.score ?? 1) - (b.score ?? 1) || a.tag.localeCompare(b.tag, "en", { numeric: true })),
   );
 
   private undos: Project[] = [];
@@ -172,6 +177,16 @@ export class Editor {
       const i = p.items.find((i) => i.id === id);
       if (i) change(i);
     }, key);
+  }
+  retag(id: string, tag: string) {
+    this.edit((p) => retag(p, p.items.find((i) => i.id === id)!, tag));
+  }
+  /** Looked at, and right as it is: for two with one tag, both of them. */
+  right(id: string, d: Doubt) {
+    this.edit((p) => {
+      const one = p.items.find((i) => i.id === id)!;
+      for (const i of p.items) if (i === one || (d === "duplicate" && i.tag === one.tag)) settle(i, d);
+    });
   }
   editType(id: string, change: (t: DeviceType) => void) {
     this.edit((p) => {
@@ -321,7 +336,7 @@ export class Editor {
       const fresh = await this.readSheet(kept, old.page <= kept.pages ? old.page : 1);
       const { words } = await sheetText(this.id, fresh);
       const samePage = Math.abs(fresh.w - old.w) < 2 && Math.abs(fresh.h - old.h) < 2;
-      let r = { moved: 0, gone: 0, fresh: 0 };
+      let r = { moved: 0, gone: 0, fresh: 0, renamed: 0 };
       this.edit((p) => {
         const s = p.sheets.find((s) => s.id === sheetId)!;
         // Its examples and its own scale were of the old sheet: kept while the page is the same size.
@@ -334,7 +349,7 @@ export class Editor {
         p.files.push(kept);
         r = revise(p, s, words);
       });
-      say(`Revision taken in: ${r.fresh} new, ${r.moved} moved, ${r.gone} gone${samePage ? "" : ". The page is another size, so set its scale again"}`, "good");
+      say(`Revision taken in: ${r.fresh} new, ${r.moved} moved, ${r.renamed ? `${r.renamed} renumbered, ` : ""}${r.gone} gone${samePage ? "" : ". The page is another size, so set its scale again"}`, "good");
     } catch (e) {
       say(`${f.name}: ${unread(e)}`, "error");
     }
@@ -342,10 +357,10 @@ export class Editor {
   }
 
   /** Start a type from a family of tags on the sheet, and suggest what's found. */
-  async takeOff(f: Family) {
+  async takeOff(f: Family, as?: string) {
     const s = this.sheet!;
     // Tagged another way on this sheet, AB/01 for AB-01: the same type still.
-    const had = this.project.types.find((t) => t.code === f.code && t.pattern && !generic(t));
+    const had = this.project.types.find((t) => (as ? t.id === as : t.code === f.code && t.pattern && !generic(t)));
     if (had && !isGeneric(f.pattern)) {
       this.editType(had.id, (t) => (t.pattern = `${t.pattern}, ${f.pattern}`));
       this.typeId = had.id;

@@ -13,11 +13,18 @@
     warn?: boolean;
     swatch?: string;
     title?: string;
+    /** Kept as it is but not right, as Ferrule's: what's wrong, and what's meant, to *Use it*. */
+    wrong?: { says: string; meant?: string; meantWord?: string };
+    /** An IO type's badge in its colour: AI, DI, DO, AO. */
+    badge?: string;
+    /** A chip in place of its words: *Network*, or *Not drawn* dashed. */
+    chip?: { text: string; dashed?: boolean; title?: string };
   }
   export interface GRow {
     id: string;
     cells: Record<string, GCell>;
-    mark?: { level: "stop" | "warn"; title: string };
+    /** Check's mark at its end: a count of what's said of it, or a dot. */
+    mark?: { level: "stop" | "warn"; title: string; n?: number };
     /** It can be deleted. */
     del?: boolean;
   }
@@ -34,6 +41,10 @@
     w: number;
     num?: boolean;
     title?: string;
+    /** Filled down, it counts up: VAV-01-001, -002, -003. */
+    series?: boolean;
+    /** A drop-down column: each cell it can be set in shows its ▾. */
+    drop?: boolean;
   }
   export interface GSet {
     row: GRow;
@@ -54,7 +65,7 @@
   import { places, say } from "../ui.svelte";
 
   let {
-    groups, cols, label, store, folded = false, choices, oncells, onempty, ondelete, onpick, ongo, onhead, go = "", selected, tools, count = "",
+    groups, cols, label, store, folded = false, choices, oncells, onempty, ondelete, onpick, ongo, onhead, onuse, go = "", replace = "", selected, tools, count = "", markHead = "",
   }: {
     groups: GGroup[];
     cols: GCol[];
@@ -72,11 +83,17 @@
     /** A row's ↗, and what it does. */
     ongo?: (row: GRow) => void;
     onhead?: (group: GGroup) => void;
+    /** A wrong cell's *Use it*: what was meant, put in its place. */
+    onuse?: (row: GRow, col: string, meant: string) => void;
     go?: string;
+    /** The column that what's found can be replaced in. */
+    replace?: string;
     /** What's picked elsewhere (on the drawing), to be picked here too. */
     selected?: string[];
     tools?: Snippet;
     count?: string;
+    /** The heading over Check's marks. */
+    markHead?: string;
   } = $props();
 
   type Line = { kind: "head"; g: GGroup } | { kind: "row"; g: GGroup; r: GRow; i: number; n: number } | { kind: "empty"; g: GGroup; i: number };
@@ -141,9 +158,10 @@
   let boxW = $state(0);
   const total = $derived(cols.reduce((a, c) => a + c.w, 0));
   const EDGE = 44;
-  const scale = $derived(boxW > 0 ? Math.max(1, (boxW - EDGE - 26) / total) : 1);
+  const markW = $derived(markHead ? 48 : 26);
+  const scale = $derived(boxW > 0 ? Math.max(1, (boxW - EDGE - markW) / total) : 1);
   const widthOf = (c: GCol) => Math.floor(c.w * scale);
-  const tableW = $derived(cols.reduce((a, c) => a + widthOf(c), EDGE + 26));
+  const tableW = $derived(cols.reduce((a, c) => a + widthOf(c), EDGE + markW));
 
   type Range = { i0: number; i1: number; c0: number; c1: number };
   let at = $state.raw<{ i: number; c: number } | null>(null);
@@ -316,10 +334,12 @@
     const ctrl = ev.ctrlKey || ev.metaKey;
     if (ctrl && ev.key.toLowerCase() === "a") {
       ev.preventDefault();
-      more = [];
-      anchor = { i: 0, c: 0 };
-      at = { i: nav.length - 1, c: cols.length - 1 };
-      return tell();
+      return pickAll();
+    }
+    if (ctrl && ev.key.toLowerCase() === "d" && range) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      return fillDown();
     }
     if (ctrl || ev.altKey || !nav.length) return;
     const h = at ?? { i: -1, c: 0 };
@@ -347,6 +367,37 @@
       void startEdit(ev.key);
     }
   }
+  /** Every row shown, whole, to change together. */
+  function pickAll() {
+    if (!nav.length) return;
+    more = [];
+    anchor = { i: 0, c: 0 };
+    at = { i: nav.length - 1, c: cols.length - 1 };
+    tell();
+    box.focus({ preventScroll: true });
+  }
+  /** The top picked cell of each column goes to those under it, as a spreadsheet's Ctrl+D; a numbered one counts up. */
+  function fillDown() {
+    const rows = pickedRows();
+    if (rows.length < 2) return say("Pick the cell to copy and those under it, then Ctrl+D fills down");
+    const set: GSet[] = [];
+    cols.forEach((c, k) => {
+      const mine = rows.filter((x) => inRange(x.i, k));
+      const top = mine[0]?.r.cells[c.key];
+      if (!top?.edit) return;
+      const v = top.value ?? top.text;
+      const m = c.series ? /^(.*?)(\d+)$/.exec(v) : null;
+      mine.slice(1).forEach((x, n) => x.r.cells[c.key]?.edit && set.push({ row: x.r, col: c.key, value: m ? m[1] + String(Number(m[2]) + n + 1).padStart(m[2]!.length, "0") : v }));
+    });
+    if (set.length) oncells?.(set);
+  }
+  let withText = $state("");
+  const swaps = $derived.by((): GSet[] => {
+    const t = find.trim();
+    if (!t || !replace) return [];
+    const re = new RegExp(t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi");
+    return shown.flatMap((g) => g.rows.flatMap((row) => { const c = row.cells[replace]; const was = c?.value ?? c?.text ?? ""; const v = c?.edit ? was.replace(re, () => withText.trim()) : ""; return v && v !== was ? [{ row, col: replace, value: v }] : []; }));
+  });
   /** Whole rows are deleted, where they can be; cells are emptied. */
   function clear() {
     const rows = pickedRows();
@@ -430,6 +481,25 @@
       window.removeEventListener("pointerup", up);
     };
   });
+  // A wrong value's flag, under its cell while it's picked: what's wrong, and what's meant to use.
+  const flag = $derived.by(() => {
+    if (!at || edit || whole || ranges.length !== 1 || range!.i0 !== range!.i1 || range!.c0 !== range!.c1) return null;
+    const l = nav[at.i];
+    const col = cols[at.c]!.key;
+    const w = l?.kind === "row" ? l.r.cells[col]?.wrong : undefined;
+    return w && l?.kind === "row" ? { row: l.r, col, w } : null;
+  });
+  let flagAt = $state("display: none");
+  $effect(() => {
+    if (!flag) return void (flagAt = "display: none");
+    void tick().then(placeFlag);
+  });
+  function placeFlag() {
+    const td = box?.querySelector<HTMLElement>(".cell.at");
+    const b = box?.getBoundingClientRect();
+    const r = td?.getBoundingClientRect();
+    flagAt = td && b && r && r.bottom > b.top && r.top < b.bottom ? popAt(td, 160) : "display: none";
+  }
   const sums = $derived.by(() => {
     if (!range || ranges.length === 1 && range.i0 === range.i1) return "";
     const c = range.c0;
@@ -443,17 +513,25 @@
   <div class="tools">
     {@render tools?.()}
     <span class="grow"></span>
+    {#if oncells}
+      <button class="small" disabled={!nav.length} title="Pick every row shown, to change them together (Ctrl+A)" onclick={pickAll}>Pick all</button>
+      <button class="small" disabled={ranges.every((r) => r.i0 === r.i1)} title="The top picked cell of each column down the rest picked; a tag counts up (Ctrl+D)" onclick={() => (fillDown(), box.focus({ preventScroll: true }))}>Fill down</button>
+    {/if}
     {#if heads.length > 1}<button class="small" onclick={() => turn(allFolded === start ? new Set(heads) : new Set())}>{allFolded ? "Expand all" : "Collapse all"}</button>{/if}
     <input type="search" class="find" placeholder="Find…" aria-label="Find in {label}" bind:value={find} />
+    {#if replace && find.trim()}
+      <input class="find" style="width: 120px" placeholder="Replace with…" aria-label="Replace with" bind:value={withText} />
+      <button class="small" disabled={!withText.trim() || !swaps.length} title="In the {cols.find((c) => c.key === replace)?.label.toLowerCase()} of each row found" onclick={() => { oncells?.(swaps); find = withText.trim(); withText = ""; }}>Replace{withText.trim() && swaps.length ? ` ${swaps.length}` : ""}</button>
+    {/if}
   </div>
-  <div class="scroll" bind:this={box} bind:clientWidth={boxW} tabindex="0" role="grid" aria-label={label} aria-rowcount={nav.length} onkeydown={key}>
+  <div class="scroll" bind:this={box} bind:clientWidth={boxW} tabindex="0" role="grid" aria-label={label} aria-rowcount={nav.length} onkeydown={key} onscroll={() => flag && placeFlag()}>
     <table style:width="{tableW}px">
-      <colgroup><col style:width="{EDGE}px" />{#each cols as c (c.key)}<col style:width="{widthOf(c)}px" />{/each}<col style:width="26px" /></colgroup>
+      <colgroup><col style:width="{EDGE}px" />{#each cols as c (c.key)}<col style:width="{widthOf(c)}px" />{/each}<col style:width="{markW}px" /></colgroup>
       <thead>
         <tr>
           <th></th>
           {#each cols as c (c.key)}<th class:num={c.num} title={c.title ?? "Sort by this"} aria-sort={sort?.col === c.key ? (sort.down ? "descending" : "ascending") : undefined}><button onclick={() => (sort = sort?.col !== c.key ? { col: c.key, down: false } : sort.down ? null : { col: c.key, down: true })}>{c.label}{sort?.col === c.key ? (sort.down ? " ▾" : " ▴") : ""}</button></th>{/each}
-          <th></th>
+          <th class="mh" title={markHead ? "What Check says of it" : undefined}>{markHead}</th>
         </tr>
       </thead>
       <tbody>
@@ -469,7 +547,7 @@
                 {@const cell = row?.cells[c.key]}
                 {@const here = at?.i === l.i && at.c === k}
                 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_interactive_supports_focus -->
-                <td role="gridcell" class="cell" class:num={c.num} class:at={here && !whole} class:inrange={inRange(l.i, k)} class:ro={!canEdit(l, k)} class:grey={cell?.grey} class:strong={cell?.strong} class:warn={cell?.warn} title={cell?.title ?? ((cell?.text.length ?? 0) > 24 ? cell!.text : undefined)} data-col={c.key} onpointerdown={(e) => down(e, l.i, k)} onpointerenter={() => over(l.i, k)} ondblclick={() => void startEdit()}>
+                <td role="gridcell" class="cell" class:num={c.num} class:at={here && !whole} class:inrange={inRange(l.i, k)} class:ro={!canEdit(l, k)} class:grey={cell?.grey} class:strong={cell?.strong} class:warn={cell?.warn} class:wrong={!!cell?.wrong} title={cell?.title ?? ((cell?.text.length ?? 0) > 24 ? cell!.text : undefined)} data-col={c.key} onpointerdown={(e) => down(e, l.i, k)} onpointerenter={() => over(l.i, k)} ondblclick={() => void startEdit()}>
                   {#if edit && edit.i === l.i && edit.c === k}
                     <input class="ed" bind:this={input} value={edit.value} aria-label={c.label} oninput={(e) => edit && ((edit.value = e.currentTarget.value), (edit.typed = true), (edit.hi = -1))} onkeydown={editKey} onblur={() => edit && edit.i === l.i && edit.c === k && commit(edit.value)} />
                     {#if drop.length}
@@ -478,19 +556,30 @@
                       </div>
                     {/if}
                   {:else if row}
-                    {#if cell?.swatch}<span class="dot" style:background={cell.swatch}></span>{/if}{cell?.text ?? ""}{#if ongo && !k}<button class="go" title={go} aria-label="{go}: {cell?.text}" onpointerdown={(e) => e.stopPropagation()} onclick={() => ongo(row)}>↗</button>{/if}
+                    {#if c.drop && canEdit(l, k)}<button type="button" class="dd" tabindex="-1" aria-label="{c.label}: its list" title="Its list" onpointerdown={(e) => e.stopPropagation()} onclick={() => { pick(l.i, k); void startEdit(); }}>▾</button>{/if}
+                    {#if cell?.chip}<span class="chip" class:dashed={cell.chip.dashed} title={cell.chip.title ?? ""}>{cell.chip.text}</span>
+                    {:else if cell?.badge && !cell.wrong}<span class="badge {cell.badge.toLowerCase()}">{cell.badge}</span>
+                    {:else}{#if cell?.swatch}<span class="dot" style:background={cell.swatch}></span>{/if}{cell?.text ?? ""}{/if}{#if ongo && !k}<button class="go" title={go} aria-label="{go}: {cell?.text}" onpointerdown={(e) => e.stopPropagation()} onclick={() => ongo(row)}>↗</button>{/if}
                   {:else if l.kind === "empty" && c.key === l.g.empty!.cols[0]}{l.g.empty!.hint}{/if}
                 </td>
               {/each}
-              <td class="mark">{#if row?.mark}<span class="cdot {row.mark.level}" title={row.mark.title}></span>{/if}</td>
+              <td class="mark">{#if row?.mark?.n}<span class="ndot {row.mark.level}" title={row.mark.title} aria-label="Check: {row.mark.title}">{row.mark.n}</span>{:else if row?.mark}<span class="cdot {row.mark.level}" title={row.mark.title} aria-label="Check: {row.mark.title}"></span>{/if}</td>
             </tr>
           {/if}
         {/each}
       </tbody>
     </table>
+    {#if flag}
+      {@const f = flag}
+      <div class="cellflag" role="alert" style={flagAt} use:portal use:keepIn onpointerdown={(e) => e.preventDefault()}>
+        <strong>{f.w.says}.</strong>
+        {#if f.w.meant && onuse}<span class="want"><span>You may want <b>{f.w.meantWord ?? f.w.meant}</b>:</span><button class="small" onclick={() => { onuse(f.row, f.col, f.w.meant!); box.focus({ preventScroll: true }); }}>Use it</button></span>{/if}
+        <span class="kept">It's kept as it is until it's put right; Check counts it.</span>
+      </div>
+    {/if}
     {#if !lines.length}<p class="muted none">{find.trim() ? `Nothing found for “${find.trim()}”.` : "Nothing here yet."}</p>{/if}
   </div>
-  <div class="foot"><span><b>Enter</b> edit</span><span><b>Shift</b> range</span><span><b>Ctrl+C, V</b> copy, paste</span><span><b>Del</b> clear</span><span class="grow"></span>{#if sums}<span>{sums}</span>{/if}<span>{count}</span></div>
+  <div class="foot"><span><b>Enter</b> edit</span><span><b>Shift</b> range</span><span><b>Ctrl+C, V</b> copy, paste</span><span><b>Ctrl+D</b> fill down</span><span><b>Del</b> clear</span><span class="grow"></span>{#if sums}<span>{sums}</span>{/if}<span>{count}</span></div>
 </div>
 
 <style>
@@ -512,6 +601,19 @@
   .cell.strong { font-weight: 600; color: var(--text); }
   .cell.grey { color: var(--text-3); }
   .cell.warn { color: var(--warn); }
+  .cell.wrong { box-shadow: inset 0 0 0 1px var(--error); color: var(--error); }
+  .cell.wrong.at { box-shadow: inset 0 0 0 2px var(--error); }
+  .dd { float: right; border: 0; background: none; padding: 0 0 0 4px; margin: 0; font-size: 10px; line-height: 25px; color: var(--text-3); opacity: 0.5; }
+  tr:hover .dd, .cell.at .dd { opacity: 1; color: var(--text-2); }
+  .chip { display: inline-block; border: 1px solid var(--line-strong); border-radius: 9px; padding: 0 7px; line-height: 16px; font-size: 11px; color: var(--text-2); }
+  .chip.dashed { border-style: dashed; }
+  .badge { display: inline-block; min-width: 2.4em; text-align: center; font-size: 11px; line-height: 16px; padding: 0 5px; border-radius: 3px; border: 1px solid; }
+  .badge.di { color: var(--accent); background: var(--picked); border-color: var(--accent); }
+  .badge.do { color: var(--warn); background: var(--warn-bg); border-color: var(--warn); }
+  .badge.ai { color: var(--good); background: var(--good-bg); border-color: var(--good); }
+  .badge.ao { color: var(--violet); background: var(--violet-bg); border-color: var(--violet); }
+  .badge.ui, .badge.uio { color: var(--cyan); background: var(--cyan-bg); border-color: var(--cyan); }
+  .badge.net { color: var(--text-2); background: var(--panel); border-color: var(--line-strong); }
   .cell.inrange { background: var(--picked); }
   .cell.at { box-shadow: inset 0 0 0 2px var(--accent); }
   .cell .dot { margin-right: 6px; vertical-align: -1px; }
@@ -533,6 +635,13 @@
   .mark { padding: 0; text-align: center; border-right: 0; }
   .cdot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--warn); }
   .cdot.stop { background: var(--error); }
+  .ndot { display: inline-block; min-width: 15px; height: 15px; border-radius: 8px; padding: 0 4px; font-size: 10px; line-height: 15px; color: var(--on-fill); background: var(--warn); font-variant-numeric: tabular-nums; }
+  .ndot.stop { background: var(--error); }
+  th.mh { font-size: 11px; font-weight: 600; color: var(--text-3); text-align: center; }
+  .cellflag { z-index: 60; display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; min-width: 300px; max-width: 420px; background: var(--panel); border: 1px solid var(--line-strong); border-radius: 4px; box-shadow: 0 4px 14px var(--shadow); font-size: 12.5px; }
+  .cellflag > strong { color: var(--error); }
+  .cellflag .want { display: flex; align-items: center; gap: 6px; }
+  .cellflag .kept { color: var(--text-3); font-size: 11px; }
   .none { padding: 14px; }
   .foot { display: flex; gap: 14px; padding: 4px 12px; border-top: 1px solid var(--line); font-size: 11.5px; color: var(--text-3); white-space: nowrap; overflow: hidden; flex: none; }
   .foot b { color: var(--text-2); font-weight: 600; }

@@ -3,7 +3,7 @@
 :root { --draw-cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='25' height='25'%3E%3Cpath d='M12.5 1v23M1 12.5h23' stroke='%23000' stroke-width='3.6'/%3E%3Cpath d='M12.5 2v21M2 12.5h21' stroke='%23fff' stroke-width='1.4'/%3E%3C/svg%3E") 12 12; }
 * { box-sizing: border-box; }
 html, body, #app { margin: 0; height: 100%; }
-body { font: 14px/1.4 system-ui, "Segoe UI", Arial, sans-serif; color: var(--text); background: var(--panel); }
+body { font: 14px/1.4 var(--ui-font, system-ui), system-ui, "Segoe UI", Arial, sans-serif; color: var(--text); background: var(--panel); }
 button { font: inherit; font-size: 13px; padding: 4px 10px; border: 1px solid var(--line-strong); border-radius: 4px; background: var(--button); color: var(--text); cursor: pointer; white-space: nowrap; }
 button:hover:not(:disabled) { border-color: var(--text-3); }
 button:disabled { opacity: 0.45; cursor: default; }
@@ -13,6 +13,10 @@ button.quiet { border-color: transparent; background: none; }
 button.quiet:hover:not(:disabled) { background: var(--hover); }
 button.active, button.on { background: var(--picked); border-color: var(--accent); }
 button.small { padding: 1px 7px; font-size: 12px; }
+/* A file picked from this computer, looking as a button does. */
+label.file.button { position: relative; overflow: hidden; font-size: 13px; padding: 4px 10px; border: 1px solid var(--line-strong); border-radius: 4px; background: var(--button); color: var(--text); cursor: pointer; white-space: nowrap; }
+label.file.button:hover { border-color: var(--text-3); }
+label.file.button input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 input, select, textarea { font: inherit; font-size: 13px; padding: 4px 6px; border: 1px solid var(--line-strong); border-radius: 4px; background: var(--field); color: var(--text); min-width: 0; }
 input[type="checkbox"] { margin: 0 6px 0 0; vertical-align: -2px; }
@@ -45,6 +49,10 @@ table.grid td input { width: 100%; }
 .block { margin: 0 0 24px; }
 .block > .row:first-child { margin-bottom: 8px; }
 .scroll { overflow: auto; }
+
+/* How buttons with an icon and a name show, as Settings has it. */
+[data-buttons="icons"] button:has(> svg) > .word { display: none; }
+[data-buttons="labels"] button:has(> .word) > svg { display: none; }
 
 /* Pieces of Ferrule's pattern: a filter chip, a window's list down its left, and its red close. */
 .chip { padding: 2px 10px; border-radius: 14px; font-size: 12px; background: var(--panel); }

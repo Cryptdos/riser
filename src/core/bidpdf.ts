@@ -2,6 +2,7 @@
 import { type PDFFont, type PDFImage, type PDFPage, type RGB, LineCapStyle, PDFDocument, StandardFonts, concatTransformationMatrix, popGraphicsState, pushGraphicsState, rgb } from "pdf-lib";
 import { LOOPS, type Company, type DeviceType, type Item, type Project, type Rect, type Sheet, adopted, byTag, ratioOf, sheetName } from "./model";
 import { cableTotals, computeRuns, containmentTotals, loopTotals, orderBySheet, pulls, routeLengths } from "./runs";
+import { corrected, untagged } from "./tags";
 import { pointRows, pointTotals } from "./points";
 import { estimate, quoted, pulled } from "./estimate";
 
@@ -231,8 +232,10 @@ export function basis(p: Project): string[] {
   }
   const extra = items.filter((i) => i.added);
   if (extra.length) out.push(`${extra.length} ${extra.length === 1 ? "item isn't" : "items aren't"} shown on the drawings and ${extra.length === 1 ? "has" : "have"} been added, marked with a diamond.`);
-  const untagged = items.filter((i) => i.flags?.includes("no-tag"));
-  if (untagged.length) out.push(`${untagged.length} ${untagged.length === 1 ? "symbol has" : "symbols have"} no reference on the drawings and ${untagged.length === 1 ? "is" : "are"} counted under our own: ${untagged.map((i) => i.tag).sort().join(", ")}. To be confirmed by the designer.`);
+  const bare = items.filter(untagged);
+  const fixed = items.filter(corrected);
+  if (fixed.length) out.push(`${fixed.length} ${fixed.length === 1 ? "reference is" : "references are"} taken as something other than the drawings read: ${fixed.map((i) => `${i.printed} as ${i.tag}`).join(", ")}.`);
+  if (bare.length) out.push(`${bare.length} ${bare.length === 1 ? "symbol has" : "symbols have"} no reference on the drawings and ${bare.length === 1 ? "is" : "are"} counted under our own: ${bare.map((i) => i.tag).sort().join(", ")}. To be confirmed by the designer.`);
   return out;
 }
 
@@ -352,7 +355,7 @@ export async function bidPack(p: Project, co: Company, src: Sources, today = new
       k.heading(`${t.name || t.code}: ${list.length}`, 104);
       k.table(
         [{ head: "Ref", w: 8, right: true }, { head: "Tag", w: 27 }, { head: "Drawing", w: 33 }, { head: "Note", w: 32 }],
-        list.map((i) => ({ cells: [String(refs.get(i.id)), i.tag, sheetName(sheetOf.get(i.sheetId)!), [i.added && "Not on the drawing, added", i.flags?.includes("no-tag") && "No tag on the drawing", i.note].filter(Boolean).join(". ")] })),
+        list.map((i) => ({ cells: [String(refs.get(i.id)), i.tag, sheetName(sheetOf.get(i.sheetId)!), [i.added && "Not on the drawing, added", untagged(i) ? "No tag on the drawing" : corrected(i) && `The drawing says ${i.printed}`, i.note].filter(Boolean).join(". ")] })),
       );
     }
   }
@@ -590,11 +593,11 @@ export async function quotation(p: Project, co: Company, today = new Date()): Pr
   }
   const based = p.sheets.map((s) => [sheetName(s), s.rev && `rev ${s.rev}`].filter(Boolean).join(" "));
   const added = items.filter((i) => i.added).length;
-  const untagged = kinds.map(({ t }) => ({ t, n: items.filter((i) => i.typeId === t.id && i.flags?.includes("no-tag")).length })).filter((x) => x.n);
+  const bare = kinds.map(({ t }) => ({ t, n: items.filter((i) => i.typeId === t.id && untagged(i)).length })).filter((x) => x.n);
   k.heading("Basis of our price");
   k.bullets([
     ...(based.length ? [`Priced from ${based.length === 1 ? "drawing" : "drawings"} ${based.join(", ")}.`] : []),
-    ...untagged.map(({ t, n }) => `${n} of the ${t.name || t.code} items ${n === 1 ? "has" : "have"} no reference on the drawings and ${n === 1 ? "is" : "are"} included. Please confirm ${n === 1 ? "it's" : "they're"} required.`),
+    ...bare.map(({ t, n }) => `${n} of the ${t.name || t.code} items ${n === 1 ? "has" : "have"} no reference on the drawings and ${n === 1 ? "is" : "are"} included. Please confirm ${n === 1 ? "it's" : "they're"} required.`),
     ...(added ? [`${added} ${added === 1 ? "item that isn't" : "items that aren't"} shown on the drawings ${added === 1 ? "is" : "are"} included.`] : []),
     ...b.assumptions,
   ]);

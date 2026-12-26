@@ -5,8 +5,9 @@
   import { sheetName } from "../../core/model";
   import { at, downloadFrom, send } from "../api";
   import { KEYS, TOOLS } from "../tools";
-  import { say, trying } from "../ui.svelte";
+  import { look, looks, newerRiser, say, trying } from "../ui.svelte";
   import { scaleWords } from "../scalebar";
+  import Backups from "./Backups.svelte";
   import Bid from "./Bid.svelte";
   import CheckWindow from "./CheckWindow.svelte";
   import Drawings from "./Drawings.svelte";
@@ -14,15 +15,20 @@
   import Icon from "./Icon.svelte";
   import PagePicker from "./PagePicker.svelte";
   import LabelButton from "./LabelButton.svelte";
+  import type { MenuItem } from "./Menu.svelte";
+  import MenuButton from "./MenuButton.svelte";
   import Points from "./Points.svelte";
   import Properties from "./Properties.svelte";
+  import Renumber from "./Renumber.svelte";
   import Settings from "./Settings.svelte";
   import Takeoff from "./Takeoff.svelte";
 
   let { editor: e }: { editor: Editor } = $props();
   const benches: [Tab, string, IconName][] = [["drawings", "Drawings", "drawings"], ["takeoff", "Takeoff", "takeoff"], ["runs", "Runs", "runs"], ["points", "Points", "points"], ["estimate", "Estimate", "estimate"], ["bid", "Bid", "bid"]];
   let checksOpen = $state(false);
-  let settings = $state<"" | "company" | "look">("");
+  let backups = $state(false);
+  const newer = $derived(newerRiser());
+  let settings = $state<"" | "company" | "look" | "about">("");
   let showProps = $state(true);
   let grid = $state({ takeoff: false, runs: true });
   let alt = $state(false);
@@ -66,8 +72,19 @@
     const files = pdfs(ev.dataTransfer?.files);
     if (files.length && !e.busy) void e.addPdfs(files);
   }
-  const csvs: Partial<Record<Tab, [string, string][]>> = { takeoff: [["takeoff", "Takeoff"]], runs: [["runs", "Cables"], ["order", "To order"], ["containment", "Containment"]], points: [["points", "Points"], ["ferrule", "Points for Ferrule"]], estimate: [["estimate", "Estimate"]] };
   const get = (what: string) => trying(async () => { await e.flush(); await downloadFrom(at(e.id, `/csv/${what}`)); });
+  const oneFile = () => trying(async () => { await e.flush(); await downloadFrom(at(e.id, "/file")); });
+  /** Everything Riser exports but the bid's PDFs, in one menu as Ferrule's: the lists for spreadsheets, and the project as one file. */
+  const exports: MenuItem[] = [
+    { label: "Takeoff", sub: "CSV", run: () => void get("takeoff") },
+    { label: "Cable schedule", sub: "CSV", run: () => void get("runs") },
+    { label: "Cable to order", sub: "CSV", run: () => void get("order") },
+    { label: "Containment", sub: "CSV", run: () => void get("containment") },
+    { label: "Points list", sub: "CSV", run: () => void get("points") },
+    { label: "Points for Ferrule", sub: "CSV, for Design, Import", run: () => void get("ferrule") },
+    { label: "Estimate", sub: "CSV", run: () => void get("estimate") },
+    { label: "The whole project, as one file", sub: ".riser", apart: true, run: () => void oneFile() },
+  ];
 
   const foot = $derived.by((): [string, [string, string][]] => {
     if (!drawn) return ["", [["Alt+1 to 6", "workbenches"], ["Ctrl+Z", "undo"], ["Ctrl+S", "save"]]];
@@ -103,7 +120,10 @@
         {#each benches as [t, name, icon], i (t)}<LabelButton {icon} label={name} title="{name} (Alt+{i + 1})" active={e.tab === t} keycap={alt ? String(i + 1) : ""} onclick={() => go(t)} />{/each}
       </nav>
       <span class="grow"></span>
-      <button class="icon" title="Settings: you, your company, and how Riser looks" aria-label="Settings" onclick={() => (settings = settings ? "" : "company")}><Icon name="settings" /></button>
+      <button class="icon" title="Save as one file: the project and its drawings, to keep or send anywhere (.riser)" aria-label="Save as one file" onclick={() => void oneFile()}><Icon name="saveAs" /></button>
+      <button class="icon" class:active={backups} title="Backups: the copies kept as it's changed, to restore one as a new project" aria-label="Backups" onclick={() => (backups = !backups)}><Icon name="backups" /></button>
+      <span class="sep"></span>
+      <button class="icon gear" title={newer ? `Settings: Riser ${newer.version} is out` : "Settings: you, your company, and how Riser looks"} aria-label="Settings" onclick={() => (settings = settings ? "" : newer ? "about" : "company")}><Icon name="settings" />{#if newer}<span class="updot"></span>{/if}</button>
       <span class="status" class:bad>{saved}</span>
     </div>
     <div class="bar two">
@@ -113,15 +133,16 @@
       {#if drawn}
         <button class="icon" onclick={() => bench?.fit()} title="Fit the sheet (F)" aria-label="Fit"><Icon name="fit" /></button>
         {#each TOOLS as t (t.tool)}
-          <button class="tool" class:active={e.tool === t.tool} aria-pressed={e.tool === t.tool} title="{t.name} ({t.key})" onclick={() => (e.tool = e.tool === t.tool ? "select" : t.tool)}><Icon name={t.icon} size={16} />{t.name}</button>
+          <button class="tool" class:active={e.tool === t.tool} aria-pressed={e.tool === t.tool} title="{t.name} ({t.key})" onclick={() => (e.tool = e.tool === t.tool ? "select" : t.tool)}><Icon name={t.icon} size={16} /><span class="word">{t.name}</span></button>
         {/each}
+        <button class="icon" class:active={looks.overview} title="The sheet's overview, while it's zoomed in" aria-label="Overview" aria-pressed={looks.overview} onclick={() => look({ overview: !looks.overview })}><Icon name="overview" /></button>
         {#if e.tool === "tray"}<select bind:value={e.kindId} aria-label="Drawn as">{#each e.project.containment as k (k.id)}<option value={k.id}>{k.name}</option>{/each}</select>{/if}
         <span class="sep"></span>
         <LabelButton icon="table" label="Grid" title="The grid under the drawing" active={e.tab === "runs" ? grid.runs : grid.takeoff} onclick={() => (e.tab === "runs" ? (grid.runs = !grid.runs) : (grid.takeoff = !grid.takeoff))} />
       {/if}
       <LabelButton icon="check" label="Check" title="What's worth a look before a bid goes out" active={checksOpen} {badge} onclick={() => (checksOpen = !checksOpen)} />
       {#if e.tab !== "bid"}<LabelButton icon="setup" label="Properties" active={showProps} onclick={() => (showProps = !showProps)} />{/if}
-      {#each csvs[e.tab] ?? [] as [what, name] (what)}<LabelButton icon="pdf" label="{name} CSV" title={what === "ferrule" ? "In Ferrule's own points layout, for Design, Import" : "For a spreadsheet"} onclick={() => get(what)} />{/each}
+      <MenuButton icon="pdf" label="Export" title="The lists, for a spreadsheet or Ferrule, and the project as one file" items={exports} />
     </div>
   </header>
   {#if e.saving === "clash"}
@@ -158,6 +179,8 @@
 {#if checksOpen}<CheckWindow {e} onclose={() => (checksOpen = false)} oncompany={() => (settings = "company")} />{/if}
 {#if e.asking}<PagePicker name={e.asking.name} sizes={e.asking.sizes} guess={e.asking.guess} onpick={e.asking.ok} />{/if}
 {#if settings}<Settings start={settings} onlibrary={library} onclose={() => { settings = ""; void e.loadCompany(); }} />{/if}
+{#if backups}<Backups id={e.id} name={e.project.name} onclose={() => (backups = false)} />{/if}
+{#if e.renumbering}<Renumber {e} ids={e.renumbering} onclose={() => (e.renumbering = null)} />{/if}
 
 <style>
   .shell { height: 100%; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr) auto; }
@@ -178,6 +201,8 @@
   .tool.active { background: var(--picked); border-color: var(--accent); color: var(--accent); }
   .sep { width: 1px; height: 20px; background: var(--line-strong); margin: 0 3px; }
   .status { font-size: 12px; color: var(--text-3); min-width: 6.5em; text-align: right; }
+  .gear { position: relative; }
+  .updot { position: absolute; top: 3px; right: 3px; width: 7px; height: 7px; border-radius: 50%; background: var(--good); }
   .bad { color: var(--error) !important; font-weight: 600; }
   .clash { display: flex; gap: 10px; align-items: center; padding: 7px 14px; background: var(--warn-bg); color: var(--warn); }
   main { position: relative; overflow: hidden; }

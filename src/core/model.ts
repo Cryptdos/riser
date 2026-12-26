@@ -174,7 +174,9 @@ export interface Route {
   allowance: number;
 }
 
-export type Flag = "no-tag" | "no-symbol" | "gone" | "check-position";
+export type Flag = "no-tag" | "no-symbol" | "gone" | "check-position" | "renumbered";
+/** What's doubtful about an item: a flag kept with it, or something its tag shows among the others. */
+export type Doubt = Flag | "duplicate" | "floor" | "odd";
 export interface Item {
   id: string;
   typeId: string;
@@ -189,6 +191,12 @@ export interface Item {
   autoTag?: boolean;
   /** Where its tag was read. */
   tagAt?: Rect;
+  /** What the drawing says, where a person has called it something else. Empty: the drawing says nothing. */
+  printed?: string;
+  /** The type it was found as, where a person has said it's another. */
+  was?: string;
+  /** What a person has looked at and found right. */
+  fine?: Doubt[];
   status: "suggested" | "adopted" | "rejected";
   source: "tag" | "match" | "manual";
   /** Added by hand and not shown on the drawing. */

@@ -15,6 +15,7 @@ import { createApp } from "./app";
 import { type AssetSource, directoryAssets } from "./assets";
 import { close, question, readAnswer, riserAt, takenPorts } from "./handover";
 import { Library, Storage } from "./storage";
+import { RELEASES, UpdateCheck } from "./updates";
 
 export interface StartOptions {
   assets?: AssetSource;
@@ -68,9 +69,12 @@ export async function start(opts: StartOptions = {}): Promise<void> {
   }
   const names = [hostname().toLowerCase(), ...addresses()];
   let port = args.port;
+  // RISER_RELEASES empty asks GitHub nothing (the tests').
+  const updates = new UpdateCheck(VERSION, process.env.RISER_RELEASES ?? RELEASES);
   const app = createApp({
     storage, config, network, version: VERSION, library: new Library(join(storage.dir, "..", "riser-library.json")),
     assets: opts.assets ?? directoryAssets(resolve(import.meta.dir, "../../dist/web")), names: () => names, port: () => port, quit: () => process.exit(0), reveal,
+    updates: () => updates.updates,
   });
   const others = (await Promise.all(takenPorts(args.port, 20, host).map((n) => riserAt(`http://127.0.0.1:${n}`)))).filter((x) => x !== null);
   if (others.length) {
@@ -99,7 +103,7 @@ export async function start(opts: StartOptions = {}): Promise<void> {
   let up = false;
   for (; port < args.port + 20 && !up; port++) {
     try {
-      Bun.serve({ port, hostname: host, idleTimeout: 120, maxRequestBodySize: 320 * 1024 * 1024, fetch: (req, server) => app.fetch(req, { address: server.requestIP(req)?.address }) });
+      Bun.serve({ port, hostname: host, idleTimeout: 120, maxRequestBodySize: 1100 * 1024 * 1024, fetch: (req, server) => app.fetch(req, { address: server.requestIP(req)?.address }) });
       up = true;
       break;
     } catch (e) {
@@ -114,5 +118,6 @@ export async function start(opts: StartOptions = {}): Promise<void> {
   console.log(`Riser ${VERSION}\nProjects: ${storage.dir}\nOpen ${url} in your browser. Close this window to stop Riser.`);
   if (network) console.log(`On the network: ${addresses().map((a) => `http://${a}:${port}/`).join("  ")} (the access key is in Settings)`);
   if (args.open) openBrowser(url);
+  updates.start();
 }
 if (import.meta.main) await start();

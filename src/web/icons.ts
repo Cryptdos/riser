@@ -2,6 +2,9 @@
 export const ICONS = {
   projects: '<rect x="4" y="4" width="7" height="7" rx="1"/><rect x="13" y="4" width="7" height="7" rx="1"/><rect x="4" y="13" width="7" height="7" rx="1"/><rect x="13" y="13" width="7" height="7" rx="1"/>',
   settings: '<path d="M4 7h9M17 7h3M15 5v4M4 12h3M11 12h9M9 10v4M4 17h11M19 17h1M17 15v4"/>',
+  renumber: '<path d="M9 4L7 20M17 4l-2 16M4 9h16M3 15h16"/>',
+  backups: '<path d="M4.5 13a7.5 7.5 0 1 0 2.2-6.3"/><path d="M4 4v4.5h4.5"/><path d="M12 8v4.5l3 2"/>',
+  open: '<path d="M3 19V5h6l2 2h8v3"/><path d="M3 19l3-9h16l-3 9z"/>',
   saveAs: '<path d="M5 4h11l3 3v13H5z"/><path d="M8 4v5h7V4"/><path d="M8 20v-6h8v6"/>',
   pdf: '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/><path d="M12 10v7M9 14l3 3 3-3"/>',
   undo: '<path d="M9 6l-5 5 5 5"/><path d="M4 11h10a5 5 0 0 1 0 10h-3"/>',
@@ -29,6 +32,8 @@ export const ICONS = {
   runs: '<path d="M4 19h6V6h10"/><circle cx="4" cy="19" r="1.6"/><circle cx="20" cy="6" r="1.6"/>',
   estimate: '<rect x="5" y="3" width="14" height="18" rx="1"/><path d="M8 7h8M8 12h.01M12 12h.01M16 12h.01M8 16.5h.01M12 16.5h.01M16 16.5h.01"/>',
   bid: '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/><path d="M13.5 11.5a2 2 0 0 0-3.5 1.3V17h4M9 14.5h3.5"/>',
+  overview: '<rect x="3" y="5" width="18" height="14" rx="1"/><rect x="12.5" y="8" width="6" height="5"/>',
+  more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
   check: '<path d="M4 12.5l5 5L20 6.5"/>',
   tray: '<path d="M3 8h18M3 16h18M7 8v8M12 8v8M17 8v8"/>',
   measure: '<path d="M3 16L16 3l5 5L8 21z"/><path d="M7 12l2 2M10 9l2 2M13 6l2 2"/>',
