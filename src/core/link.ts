@@ -60,10 +60,22 @@ export function suggest(type: DeviceType, sheet: Sheet, words: Word[], found?: F
     tagOf.set(f, t);
     done.add(t);
   }
+  // A longer one of the symbol is found at each of its ends: the one tagged is it, and takes in the other.
+  const whole = new Map<Found, Found>();
+  const part = new Set<Found>();
+  for (const f of tagOf.keys())
+    for (const o of usable) {
+      if (tagOf.has(o) || part.has(o) || overlap(f, o) < 0.1) continue;
+      part.add(o);
+      const a = whole.get(f) ?? f;
+      const [x, y] = [Math.min(a.x, o.x), Math.min(a.y, o.y)];
+      if (o.score >= cut) whole.set(f, { ...a, x, y, w: Math.max(a.x + a.w, o.x + o.w) - x, h: Math.max(a.y + a.h, o.y + o.h) - y });
+    }
   const out: Item[] = [];
   for (const f of usable) {
+    if (part.has(f)) continue;
     const t = tagOf.get(f);
-    if (t) out.push(make(f, { tag: generic ? "" : t.text, tagAt: t.box, source: "match", score: f.score }));
+    if (t) out.push(make(whole.get(f) ?? f, { tag: generic ? "" : t.text, tagAt: t.box, source: "match", score: f.score }));
     else if (f.score >= cut) out.push(make(f, { source: "match", score: f.score, ...(type.pattern && tags.length ? { flags: ["no-tag"] as Flag[] } : {}) }));
   }
   for (const t of tags) if (!done.has(t)) out.push(make(t.box, { tag: generic ? "" : t.text, tagAt: t.box, flags: ["no-symbol"] }));

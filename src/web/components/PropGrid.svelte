@@ -9,7 +9,7 @@
   } & (
     | { kind: "text" | "area"; value: string; mixed?: boolean; list?: string[]; hint?: string; set: (v: string) => void }
     | { kind: "number"; value: number | undefined; mixed?: boolean; unit?: string; hint?: string; min?: number; set: (v: number | undefined) => void }
-    | { kind: "select"; value: string; mixed?: boolean; options: { v: string; label: string }[]; set: (v: string) => void }
+    | { kind: "select"; value: string; mixed?: boolean; options: { v: string; label: string; group?: string }[]; set: (v: string) => void }
     | { kind: "tick"; value: boolean; mixed?: boolean; set: (v: boolean) => void }
     | { kind: "colour"; value: string; set: (v: string) => void }
     | { kind: "read"; value: string; strong?: boolean }
@@ -81,7 +81,7 @@
               {:else if r.kind === "number"}
                 <span class="box"><input id={id(r)} class="n" inputmode="decimal" value={r.mixed ? "" : (r.value ?? "")} placeholder={r.mixed ? "(mixed)" : r.hint} onchange={(e) => { const v = num(e.currentTarget.value); if (v !== undefined && !(v >= (r.min ?? 0))) { say(`${r.label} takes a number${r.min === undefined ? ", 0 or more" : ` from ${r.min}`}`, "error"); e.currentTarget.value = String(r.value ?? ""); } else { r.set(v); e.currentTarget.value = String(v ?? ""); } }} />{#if r.unit}<span class="unit">{r.unit}</span>{/if}</span>
               {:else if r.kind === "select"}
-                <select id={id(r)} class="ed" value={r.mixed ? "\0" : r.value} onchange={(e) => r.set(e.currentTarget.value)}>{#if r.mixed}<option value={"\0"} disabled>(mixed)</option>{/if}{#each r.options as o (o.v)}<option value={o.v}>{o.label}</option>{/each}</select>
+                <select id={id(r)} class="ed" value={r.mixed ? "\0" : r.value} onchange={(e) => r.set(e.currentTarget.value)}>{#if r.mixed}<option value={"\0"} disabled>(mixed)</option>{/if}{#each r.options.filter((o) => !o.group) as o (o.v)}<option value={o.v}>{o.label}</option>{/each}{#each new Set(r.options.flatMap((o) => o.group ?? [])) as g (g)}<optgroup label={g}>{#each r.options.filter((o) => o.group === g) as o (o.v)}<option value={o.v}>{o.label}</option>{/each}</optgroup>{/each}</select>
               {:else if r.kind === "tick"}
                 <span class="box tk"><input id={id(r)} type="checkbox" checked={r.value} indeterminate={r.mixed} onchange={(e) => r.set(e.currentTarget.checked)} /></span>
               {:else if r.kind === "colour"}

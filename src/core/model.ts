@@ -81,9 +81,21 @@ export interface Point {
 export interface CableRule {
   id: string;
   cableId: string;
-  /** Straight back to the outstation, along a bus from one device to the next, or to the nearest of another type. */
-  to: "panel" | "bus" | "nearest";
+  /**
+   * From the outstation: each on its own; in and out of one device after the next, ending at the last (a daisy chain) or
+   * coming back to where it started (a ring); or a radial to the first of a few near each other, with a link on to the
+   * next, each on cores of its own. Or to the nearest of another type.
+   */
+  to: "panel" | "bus" | "ring" | "shared" | "nearest";
+  /** The type it goes to, for one that goes to the nearest. */
   targetTypeId?: string;
+  /** How many chains or rings its devices are shared between at each outstation; more where the cable takes no more on one. */
+  loops?: number;
+  /** Devices on one shared radial, and the cores each takes of it. */
+  share?: number;
+  cores?: number;
+  /** The cable a shared radial's links are in, where it isn't the radial's own. */
+  linkCableId?: string;
   /** Metres added to every run: drops, rises and tails. */
   allowance: number;
   /** Cables side by side. */
@@ -118,8 +130,29 @@ export interface Cable extends Price {
   id: string;
   name: string;
   colour: string;
-  /** The most devices on one bus; 0 is no limit. */
+  /** The most devices on one chain or ring; 0 is no limit. */
   busMax: number;
+  /** Metres on a drum, to say how many to order. */
+  drum?: number;
+}
+export type LoopKind = "ring" | "chain" | "shared";
+export const LOOPS: Record<LoopKind, string> = { ring: "Ring", chain: "Daisy chain", shared: "Shared radial" };
+/** How many cores a cable's name says it has. */
+export const coresOf = (name: string | undefined): number | undefined => Number(/(\d+)[- ]?cores?\b/i.exec(name ?? "")?.[1]) || (/(\d+) pair/i.test(name ?? "") ? 2 * Number(/(\d+) pair/i.exec(name!)![1]) : undefined);
+/** Devices on each shared radial: as many as were asked for, or as the cable has cores for. */
+export const shareOf = (r: Pick<CableRule, "share" | "cores">, cable: { name: string } | undefined): number => Math.max(1, r.share ?? Math.floor((coresOf(cable?.name) ?? 4) / (r.cores ?? 2)));
+/** Devices picked by hand to go on one length of cable from their outstation, in and out of each. It takes the place of their type's own cable of that kind. */
+export interface Loop {
+  id: string;
+  name: string;
+  cableId: string;
+  itemIds: string[];
+  /** Back to where it started; or ending at the last, on the same cores or on cores of their own. */
+  as: LoopKind;
+  linkCableId?: string;
+  /** Metres added between one and the next: drops, rises and tails. */
+  allowance: number;
+  qty: number;
 }
 
 /** A kind of containment: cable tray, basket, trunking, conduit. */
@@ -201,6 +234,8 @@ export interface Rates {
   /** Off the total, shown as a line of its own. */
   discountPct: number;
   vatPct: number;
+  /** What a line takes where it has none of its own: for a device, 100 m of cable, 100 m of containment. */
+  defaults: { type: Price; cable: Price; containment: Price };
   /** Engineering a point: software, graphics, commissioning. */
   wired: Price;
   net: Price;
@@ -272,6 +307,7 @@ export interface Project {
   items: Item[];
   paths: Record<string, Path>;
   runs: FreeRun[];
+  loops: Loop[];
   rates: Rates;
   /** The estimate's sections for lines typed in. */
   sections: string[];
@@ -292,6 +328,7 @@ export function newType(p: Partial<DeviceType>, used: DeviceType[] = []): Device
 }
 
 export const noCompany = (): Company => ({ name: "", address: "", contact: "", phone: "", email: "" });
+const noDefaults = (): Rates["defaults"] => ({ type: {}, cable: {}, containment: {} });
 export const SECTIONS = ["Preliminaries", "Design and commissioning", "Other items"];
 const newContainment = (): Containment[] => [
   { id: newId(), name: "Cable basket", colour: "#5f6b76" },
@@ -308,10 +345,11 @@ export function newProject(name: string): Project {
       { id: newId(), name: "Screened control cable, 2-core", colour: "#2f9e44", busMax: 0 },
       { id: newId(), name: "Screened control cable, 4-core", colour: "#1c7ed6", busMax: 0 },
       { id: newId(), name: "RS-485 bus cable", colour: "#7048e8", busMax: 32 },
-      { id: newId(), name: "Cat 6A data cable", colour: "#e8590c", busMax: 0 },
+      { id: newId(), name: "YY control cable, 2-core 1.5 mm²", colour: "#e8590c", busMax: 0 },
+      { id: newId(), name: "Cat 6A data cable", colour: "#0c8599", busMax: 0 },
     ],
-    containment: newContainment(), routes: [], items: [], paths: {}, runs: [],
-    rates: { wastePct: 10, overheadPct: 0, markupPct: 0, contingencyPct: 0, discountPct: 0, vatPct: 20, wired: {}, net: {} },
+    containment: newContainment(), routes: [], items: [], paths: {}, runs: [], loops: [],
+    rates: { wastePct: 10, overheadPct: 0, markupPct: 0, contingencyPct: 0, discountPct: 0, vatPct: 20, defaults: noDefaults(), wired: {}, net: {} },
     sections: [...SECTIONS],
     extras: [],
     bid: {
@@ -333,7 +371,8 @@ function fill(p: Project): void {
   p.containment ??= newContainment();
   p.routes ??= [];
   p.sections ??= [...SECTIONS];
-  p.rates = { ...was, contingencyPct: was.contingencyPct ?? 0, discountPct: was.discountPct ?? 0, vatPct: was.vatPct ?? 20, wired: was.wired ?? (was.pointWired === undefined ? {} : { supply: was.pointWired }), net: was.net ?? (was.pointNet === undefined ? {} : { supply: was.pointNet }) };
+  p.loops ??= [];
+  p.rates = { ...was, defaults: { ...noDefaults(), ...was.defaults }, contingencyPct: was.contingencyPct ?? 0, discountPct: was.discountPct ?? 0, vatPct: was.vatPct ?? 20, wired: was.wired ?? (was.pointWired === undefined ? {} : { supply: was.pointWired }), net: was.net ?? (was.pointNet === undefined ? {} : { supply: was.pointNet }) };
   delete (p.rates as typeof was).pointWired;
   delete (p.rates as typeof was).pointNet;
   for (const x of p.extras as (Extra & { rate?: number })[]) {
@@ -342,9 +381,18 @@ function fill(p: Project): void {
     delete x.rate;
   }
   // Added since the earliest: something sent by another program may leave them out.
-  if (!Array.isArray(p.containment) || !Array.isArray(p.routes) || !Array.isArray(p.sections)) throw new RiserError("The project's containment or sections are incomplete");
+  if (!Array.isArray(p.containment) || !Array.isArray(p.routes) || !Array.isArray(p.sections) || !Array.isArray(p.loops)) throw new RiserError("The project's containment, sections or loops are incomplete");
   const ids = new Set(p.sheets.map((s) => s.id));
+  for (const l of p.loops) if (!l.id || !(l.as in LOOPS) || !Array.isArray(l.itemIds) || !p.cables.some((c) => c.id === l.cableId)) throw new RiserError(`Loop ${l.name || l.id} is incomplete`);
   for (const r of p.routes) if (!ids.has(r.sheetId) || !Array.isArray(r.pts) || r.pts.length < 2) throw new RiserError(`Containment ${r.name || r.id} is incomplete`);
+}
+
+/** Loops with what's gone taken off them, and those left with nothing on them gone too. */
+export function tidyLoops(p: Project): void {
+  if (!p.loops.length) return;
+  const items = new Set(p.items.map((i) => i.id));
+  for (const l of p.loops) l.itemIds = l.itemIds.filter((id) => items.has(id));
+  p.loops = p.loops.filter((l) => l.itemIds.length);
 }
 
 /** A project as read from a file or sent by anything: refused where it isn't one, rather than half taken. */
@@ -373,6 +421,12 @@ export const sheetName = (s: Sheet): string => s.number || s.title || `Page ${s.
 export const rectOf = (i: { x: number; y: number; w: number; h: number }): Rect => ({ x: i.x - i.w / 2, y: i.y - i.h / 2, w: i.w, h: i.h });
 export const within = (r: Rect, p: Pt): boolean => p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h;
 export const byTag = (a: { tag: string }, b: { tag: string }): number => a.tag.localeCompare(b.tag, "en", { numeric: true });
+/** What to say of a scale set from too short a distance: a millimetre out in picking its ends, across every run. */
+export function shortScale(s: Pick<Sheet, "scale">): string {
+  const { a, b, source } = s.scale ?? {};
+  return source === "measured" && a && b ? shortSpan((Math.hypot(a.x - b.x, a.y - b.y) * 25.4) / 72) : "";
+}
+export const shortSpan = (paperMm: number): string => (paperMm >= 75 ? "" : `That's only ${Math.round(paperMm)} mm on the paper, so being 1 mm out makes every run ${Math.round(100 / paperMm)}% out. Measure something longer, such as between two grid lines.`);
 /** A PDF point is 25.4 / 72 mm on paper, so what a sheet's scale comes to on this PDF. */
 export const ratioOf = (mmPerPt: number): string => {
   const r = mmPerPt / (25.4 / 72);

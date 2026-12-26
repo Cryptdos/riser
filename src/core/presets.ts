@@ -25,3 +25,16 @@ export const presetPoints = (i: number): Point[] => list[i]!.points.map(([name, 
 /** What the usual codes stand for, where a drawing's legend doesn't say. */
 const NAMES: Record<string, string> = { AHU: "Air handling unit", EF: "Extract fan", FCU: "Fan coil unit", LDP: "Leak detection panel", LDZ: "Leak detection zone", OS: "BMS outstation", SF: "Supply fan", VAV: "VAV box" };
 export const usualName = (code: string): string => NAMES[code] ?? "";
+
+/** Cables usual in controls work, to start a project's own from. Generic names: no maker's. */
+export const CABLES: { group: string; names: string[] }[] = [
+  { group: "YY, unscreened", names: ["YY control cable, 2-core 0.75 mm²", "YY control cable, 2-core 1.0 mm²", "YY control cable, 2-core 1.5 mm²", "YY control cable, 2-core 2.5 mm²", "YY control cable, 3-core 1.0 mm²", "YY control cable, 3-core 1.5 mm²", "YY control cable, 3-core 2.5 mm²", "YY control cable, 4-core 1.0 mm²", "YY control cable, 5-core 1.0 mm²", "YY control cable, 7-core 1.0 mm²", "YY control cable, 12-core 1.0 mm²"] },
+  { group: "CY, copper screened", names: ["CY screened cable, 2-core 0.75 mm²", "CY screened cable, 2-core 1.0 mm²", "CY screened cable, 3-core 1.0 mm²", "CY screened cable, 4-core 1.0 mm²", "CY screened cable, 7-core 1.0 mm²", "CY screened cable, 12-core 1.0 mm²"] },
+  { group: "SY, steel braided", names: ["SY cable, 3-core 1.5 mm²", "SY cable, 4-core 1.5 mm²", "SY cable, 5-core 1.5 mm²"] },
+  { group: "Screened control and signal", names: ["Screened control cable, 2-core", "Screened control cable, 3-core", "Screened control cable, 4-core", "Screened control cable, 6-core", "Screened control cable, 8-core", "Screened twisted pair, 1 pair", "Screened twisted pair, 2 pair", "Screened twisted pair, 4 pair"] },
+  { group: "Network", names: ["RS-485 bus cable", "KNX bus cable", "M-Bus cable", "DALI cable, 2-core 1.5 mm²", "Cat 6 data cable", "Cat 6A data cable", "Fibre, 4-core"] },
+  { group: "Mains power", names: ["Twin and earth, 1.5 mm²", "Twin and earth, 2.5 mm²", "Flex, 3-core 1.0 mm²", "Flex, 3-core 1.5 mm²", "Armoured cable, 3-core 1.5 mm²", "Armoured cable, 3-core 2.5 mm²", "Armoured cable, 4-core 2.5 mm²"] },
+  { group: "Fire resistant", names: ["Fire-resistant cable, 2-core and earth 1.5 mm²", "Fire-resistant cable, 2-core and earth 2.5 mm²", "Fire-resistant cable, 4-core and earth 1.5 mm²"] },
+];
+/** What one of those starts with: an RS-485 segment takes 32 devices. */
+export const cableMax = (name: string): number => (name === "RS-485 bus cable" ? 32 : 0);

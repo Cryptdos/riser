@@ -1,9 +1,9 @@
 /** The bid pack: one PDF, ready to send, with the marked-up drawings kept as the vectors they came as. */
 import { type PDFFont, type PDFImage, type PDFPage, type RGB, LineCapStyle, PDFDocument, StandardFonts, concatTransformationMatrix, popGraphicsState, pushGraphicsState, rgb } from "pdf-lib";
-import { type Company, type DeviceType, type Item, type Project, type Rect, type Sheet, adopted, byTag, ratioOf, sheetName } from "./model";
-import { cableTotals, computeRuns, containmentTotals, routeLengths } from "./runs";
+import { LOOPS, type Company, type DeviceType, type Item, type Project, type Rect, type Sheet, adopted, byTag, ratioOf, sheetName } from "./model";
+import { cableTotals, computeRuns, containmentTotals, loopTotals, orderBySheet, pulls, routeLengths } from "./runs";
 import { pointRows, pointTotals } from "./points";
-import { estimate, quoted } from "./estimate";
+import { estimate, quoted, pulled } from "./estimate";
 
 export interface Sources {
   pdf(fileId: string): Promise<Uint8Array>;
@@ -221,7 +221,7 @@ export function basis(p: Project): string[] {
   const others = containmentTotals(p).filter((c) => c.byOthers);
   const out: string[] = ["Devices are counted from the drawings in the register and numbered on the marked-up drawings."];
   const tray = runs.some((r) => r.on);
-  if (runs.length) out.push(`Cable lengths are measured on the drawings, ${tray ? "along the containment routes marked on them and" : ""} square to the building ${tray ? "to and from them" : "unless a route has been drawn"}, with an allowance for drops and tails on each run${p.rates.wastePct ? ` and ${p.rates.wastePct}% wastage on the total` : ""}. They are for pricing, not for cutting.`);
+  if (runs.length) out.push(`Cable lengths are measured on the drawings, ${tray ? "along the containment routes marked on them and" : ""} square to the building ${tray ? "to and from them" : "unless a route has been drawn"}, with an allowance for drops and tails on each run, or between each device and the next on a loop${p.rates.wastePct ? ` and ${p.rates.wastePct}% wastage on the total` : ""}. They are for pricing, not for cutting.`);
   if (others.length) out.push(`${Math.round(others.reduce((s, c) => s + c.netM, 0)).toLocaleString("en-GB")} m of containment is by others and isn't in our quantities.`);
   for (const s of p.sheets) {
     const n = runs.filter((r) => r.sheetId === s.id).length;
@@ -292,7 +292,7 @@ export async function bidPack(p: Project, co: Company, src: Sources, today = new
   k.bullets([
     ...kinds.map(({ t, list }) => `${list.length} × ${t.name || t.code}`),
     ...trays.filter((c) => !c.byOthers).map((c) => `${c.orderM.toLocaleString("en-GB")} m of ${c.name}`),
-    ...(cables.length ? [`${cables.reduce((s, c) => s + c.orderM, 0).toLocaleString("en-GB")} m of cable in ${runs.length} runs`] : []),
+    ...(cables.length ? [`${cables.reduce((s, c) => s + c.orderM, 0).toLocaleString("en-GB")} m of cable: ${pulled({ runs: pulls(runs), loops: loopTotals(runs).filter((l) => l.as !== "shared").length })}`] : []),
     ...(rows.length ? [`${rows.length} points: ${rows.filter((r) => !r.net).length} wired and ${rows.filter((r) => r.net).length} over the network`] : []),
   ]);
   k.heading("Basis of the quantities");
@@ -308,7 +308,7 @@ export async function bidPack(p: Project, co: Company, src: Sources, today = new
   k.heading("Drawing register", 104);
   k.table(
     [{ head: "Drawing", w: 32 }, { head: "Title", w: 38 }, { head: "Rev", w: 8 }, { head: "Scale used", w: 22 }],
-    p.sheets.map((s) => ({ cells: [sheetName(s), s.title, s.rev, !s.scale ? "Not set" : s.scale.source === "measured" ? `Measured, 1:${ratioOf(s.scale.mmPerPt)} on this PDF` : `Stated 1:${s.scale.ratio ?? "?"}, not checked`] })),
+    p.sheets.map((s) => ({ cells: [sheetName(s), s.title, s.rev, !s.scale ? (runs.some((r) => r.sheetId === s.id) ? "Not set" : "Nothing measured on it") : s.scale.source === "measured" ? `Measured, 1:${ratioOf(s.scale.mmPerPt)} on this PDF` : `Stated 1:${s.scale.ratio ?? "?"}, not checked`] })),
   );
 
   const price = b.pricing === "full" || b.pricing === "blank";
@@ -360,17 +360,33 @@ export async function bidPack(p: Project, co: Company, src: Sources, today = new
   if (b.runs && runs.length) {
     k.section("Cable schedule");
     k.table(
-      [{ head: "Cable", w: 46 }, { head: "Runs", w: 12, right: true }, { head: "Measured (m)", w: 20, right: true }, { head: "Wastage", w: 10, right: true }, { head: "To order (m)", w: 16, right: true }],
-      cables.map((c) => ({ cells: [c.name + (c.unscaled ? ` (${c.unscaled} runs not measured)` : ""), String(c.runs), m1(c.netM), `${c.wastePct}%`, c.orderM.toLocaleString("en-GB")] })),
+      [{ head: "Cable", w: 44 }, { head: "Runs", w: 26 }, { head: "Measured (m)", w: 16, right: true }, { head: "Wastage", w: 10, right: true }, { head: "To order (m)", w: 16, right: true }],
+      cables.map((c) => ({ cells: [c.name + (c.unscaled ? ` (${c.unscaled} lengths not measured)` : ""), pulled(c), m1(c.netM), `${c.wastePct}%`, c.orderM.toLocaleString("en-GB")] })),
     );
+    const bySheet = orderBySheet(p, runs);
+    if (bySheet.length > 1) {
+      k.heading("To order for each drawing", 104);
+      k.table(
+        [{ head: "Drawing", w: 42 }, { head: "Cable", w: 44 }, { head: "Measured (m)", w: 16, right: true }, { head: "To order (m)", w: 16, right: true }],
+        bySheet.flatMap((s) => s.cables.map((c, i) => ({ cells: [i ? "" : [sheetName(sheetOf.get(s.sheetId)!), sheetOf.get(s.sheetId)!.number && sheetOf.get(s.sheetId)!.title].filter(Boolean).join(", "), c.name, m1(c.netM), c.orderM.toLocaleString("en-GB")] }))),
+      );
+    }
+    const loops = loopTotals(runs);
+    if (loops.length) {
+      k.heading("Rings, chains and shared radials", 104);
+      k.table(
+        [{ head: "Loop", w: 30 }, { head: "Cable", w: 38 }, { head: "Laid as", w: 16 }, { head: "Devices", w: 10, right: true }, { head: "Total (m)", w: 14, right: true }],
+        loops.map((l) => ({ cells: [l.name, p.cables.find((c) => c.id === l.cableId)?.name ?? "", LOOPS[l.as], String(l.units), m1(l.totalM)] })),
+      );
+    }
     for (const c of cables) {
       k.heading(c.name, 104);
       const mine = runs.filter((r) => r.cableId === c.cableId);
-      const bus = mine.some((r) => r.bus);
+      const loop = mine.some((r) => r.loop);
       const many = mine.some((r) => r.qty > 1);
       k.table(
-        [{ head: "From", w: 24 }, { head: "To", w: 24 }, ...(bus ? [{ head: "Bus", w: 22 }] : []), { head: "Route (m)", w: 13, right: true }, { head: "Allowance (m)", w: 15, right: true }, ...(many ? [{ head: "Cables", w: 10, right: true }] : []), { head: "Total (m)", w: 14, right: true }],
-        mine.map((r) => ({ cells: [r.from, r.to, ...(bus ? [r.bus ?? ""] : []), m1(r.routeM), m1(r.allowanceM), ...(many ? [String(r.qty)] : []), m1(r.totalM)] })),
+        [{ head: "From", w: 24 }, { head: "To", w: 24 }, ...(loop ? [{ head: "Loop", w: 22 }] : []), { head: "Route (m)", w: 13, right: true }, { head: "Allowance (m)", w: 15, right: true }, ...(many ? [{ head: "Cables", w: 10, right: true }] : []), { head: "Total (m)", w: 14, right: true }],
+        mine.map((r) => ({ cells: [r.from, r.to, ...(loop ? [r.loop ?? ""] : []), m1(r.routeM), m1(r.allowanceM), ...(many ? [String(r.qty)] : []), m1(r.totalM)] })),
       );
     }
   }

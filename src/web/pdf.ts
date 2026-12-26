@@ -10,11 +10,16 @@ pdfjs.GlobalWorkerOptions.workerSrc = worker;
 const own = (d: string) => new URL(`/pdfjs/${d}/`, location.href).href;
 const docs = new Map<string, Promise<pdfjs.PDFDocumentProxy>>();
 
+/** The parts of pdf.js that some PDFs need. */
+const parts = () => ({ cMapUrl: own("cmaps"), cMapPacked: true, standardFontDataUrl: own("standard_fonts"), wasmUrl: own("wasm"), iccUrl: own("iccs"), isEvalSupported: false });
+/** One that isn't a drawing of the project's. It takes the bytes over, so it's given a copy. */
+export const readPdf = (bytes: Uint8Array) => pdfjs.getDocument({ data: bytes.slice(), ...parts() } as Parameters<typeof pdfjs.getDocument>[0]).promise;
+
 export function openPdf(project: string, fileId: string): Promise<pdfjs.PDFDocumentProxy> {
   const key = `${project}/${fileId}`;
   let d = docs.get(key);
   if (!d) {
-    d = pdfjs.getDocument({ url: at(project, `/drawings/${fileId}`), cMapUrl: own("cmaps"), cMapPacked: true, standardFontDataUrl: own("standard_fonts"), wasmUrl: own("wasm"), iccUrl: own("iccs"), isEvalSupported: false } as Parameters<typeof pdfjs.getDocument>[0]).promise;
+    d = pdfjs.getDocument({ url: at(project, `/drawings/${fileId}`), ...parts() } as Parameters<typeof pdfjs.getDocument>[0]).promise;
     docs.set(key, d);
     d.catch(() => docs.delete(key));
     // A few kept open; the oldest let go.

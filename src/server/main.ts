@@ -3,8 +3,8 @@
  *
  *   riser [--port 4820] [--host 127.0.0.1] [--projects <folder>] [--no-open]
  *
- * Projects live in a `projects` folder beside the program unless told otherwise. Started while a Riser is running, it opens
- * the browser at that one and stops.
+ * Projects live in a `projects` folder beside the program unless told otherwise. One Riser runs at a time: started while
+ * another is, it asks whether to close that one (handover.ts).
  */
 import { spawn } from "node:child_process";
 import { hostname } from "node:os";
@@ -13,6 +13,7 @@ import { VERSION } from "../core/version";
 import { ConfigFile, addresses } from "./access";
 import { createApp } from "./app";
 import { type AssetSource, directoryAssets } from "./assets";
+import { close, question, readAnswer, riserAt, takenPorts } from "./handover";
 import { Library, Storage } from "./storage";
 
 export interface StartOptions {
@@ -45,15 +46,6 @@ function run(cmd: string, args: string[]) {
 const openBrowser = (url: string) => (process.platform === "win32" ? run("rundll32", ["url.dll,FileProtocolHandler", url]) : run(process.platform === "darwin" ? "open" : "xdg-open", [url]));
 const reveal = (path: string) => run(process.platform === "win32" ? "explorer" : process.platform === "darwin" ? "open" : "xdg-open", [path]);
 
-async function riserAt(base: string): Promise<string | null> {
-  try {
-    const b = await (await fetch(`${base}/api/health`, { signal: AbortSignal.timeout(1500) })).json();
-    return b?.app === "riser" ? String(b.version) : null;
-  } catch {
-    return null;
-  }
-}
-
 export async function start(opts: StartOptions = {}): Promise<void> {
   let args: ReturnType<typeof parseArgs>;
   try {
@@ -80,6 +72,30 @@ export async function start(opts: StartOptions = {}): Promise<void> {
     storage, config, network, version: VERSION, library: new Library(join(storage.dir, "..", "riser-library.json")),
     assets: opts.assets ?? directoryAssets(resolve(import.meta.dir, "../../dist/web")), names: () => names, port: () => port, quit: () => process.exit(0), reveal,
   });
+  const others = (await Promise.all(takenPorts(args.port, 20, host).map((n) => riserAt(`http://127.0.0.1:${n}`)))).filter((x) => x !== null);
+  if (others.length) {
+    const first = others[0]!;
+    let answer: Awaited<ReturnType<typeof readAnswer>> = args.open ? "open" : "leave";
+    if (args.open && process.stdin.isTTY) {
+      console.log(question(others, VERSION, storage.dir));
+      answer = await readAnswer(process.stdin);
+    } else console.log(`Riser ${first.version} is already running at ${first.address}/`);
+    if (answer !== "replace") {
+      if (answer === "open") openBrowser(`${first.address}/`);
+      await Bun.sleep(answer === "open" ? 1500 : 0);
+      return process.exit(0);
+    }
+    for (const r of others) {
+      console.log(`\nClosing Riser ${r.version}…`);
+      const why = await close(r);
+      if (!why) continue;
+      console.error(`Riser ${r.version} at ${r.address}/ wasn't closed: ${why}`);
+      openBrowser(`${r.address}/`);
+      await Bun.sleep(8000);
+      return process.exit(1);
+    }
+    console.log("");
+  }
   let up = false;
   for (; port < args.port + 20 && !up; port++) {
     try {
@@ -88,13 +104,6 @@ export async function start(opts: StartOptions = {}): Promise<void> {
       break;
     } catch (e) {
       if ((e as { code?: string }).code !== "EADDRINUSE") throw e;
-      const there = `http://127.0.0.1:${port}`;
-      const v = await riserAt(there);
-      if (v === null) continue;
-      console.log(`Riser ${v} is already running at ${there}/${v === VERSION ? "" : ` (this is ${VERSION}: close that one's window first to use this)`}`);
-      if (args.open) openBrowser(`${there}/`);
-      await Bun.sleep(args.open ? 4000 : 0);
-      return process.exit(0);
     }
   }
   if (!up) {

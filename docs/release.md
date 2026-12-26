@@ -2,15 +2,17 @@ A takeoff tool for building services controls: count devices off PDF drawings, m
 
 **To run it:** unzip, then double-click `riser.exe`. It opens in your browser. It isn't signed, so Windows may ask before running it the first time.
 
-**New in 1.1**
+**New in 1.2**
 
-- **A project is the whole job.** Every floor's drawings are sheets in it, listed under it on the first page, and costed and bid together.
-- **Containment.** Draw the tray or basket and the cables follow it back to the outstation. It's measured and priced itself, or marked as by others.
-- **Grids like a spreadsheet** for drawings, takeoff, runs, points and estimate: type over cells, copy to and from Excel, sort, find and undo.
-- **A fuller estimate:** sections, material, labour, plant, subcontract, wastage, overheads, contingency, profit and discount.
-- **Your company in Settings,** once for every project: logo, address, contact and usual terms.
-- **One set of details for both PDFs,** the client quotation and the detailed pack.
-- **A new layout:** workbenches, a floating browser and properties, Check by kind or by sheet, and a bar along the foot with the zoom and when it was last saved. Four themes.
-- The program has its icon.
+- **How a cable runs is up to you:** a separate run to each device, a daisy chain, a ring, or a shared radial that goes to one device with a link on to the next. Every one starts from the outstation. Pick devices on the drawing and right-click to put them on one ring.
+- **More cables to choose from,** including 2-core YY, and several to a device.
+- **Cable to order,** by type and by floor, with wastage and drums.
+- **The scale is always in view.** The scale bar keeps to round lengths, and Riser warns when a scale was set from too short a distance or doesn't agree with the title block.
+- **Drop in a whole proposal.** Riser finds the drawings in it and asks which pages to add.
+- **A better count:** a longer unit is no longer counted twice, tags written two ways are one type, and suggestions can be adopted on every sheet at once.
+- **Defaults rows** in the estimate for labour, wastage and profit.
+- **See the bid as you change it,** before exporting anything.
+- **One Riser at a time.** Opened again, it asks whether to close the one that's running, which saves first.
+- A high-contrast crosshair, and a right-click menu on the drawing.
 
-Projects from 1.0 open as they are: put the new `riser.exe` over the old one.
+Projects from 1.0 and 1.1 open as they are: put the new `riser.exe` over the old one.

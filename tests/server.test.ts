@@ -7,6 +7,7 @@ import { bidPack, quotation } from "../src/core/bidpdf";
 import { type Company, type Project, newProject, newType, noCompany } from "../src/core/model";
 import { ConfigFile } from "../src/server/access";
 import { createApp } from "../src/server/app";
+import { answerOf, question, riserAt } from "../src/server/handover";
 import { Library, Storage } from "../src/server/storage";
 import { H, W, sheet } from "./sheet";
 
@@ -148,4 +149,13 @@ describe("bid pack", () => {
     const doc = await PDFDocument.load(await bidPack(project(), noCompany(), { pdf: () => sheet(), image: async () => null }));
     expect(doc.getTitle()).toBe("Example: Controls installation");
   });
+});
+
+test("a second Riser asks what to do with the first", async () => {
+  expect(["\r", "O", "\u001b", "x"].map(answerOf)).toEqual(["replace", "open", "leave", null]);
+  const q = question([{ version: "1.1.0", address: "http://127.0.0.1:4820", projects: "/a" }], "1.2.0", "/b");
+  for (const x of ["(this one is 1.2.0)", "http://127.0.0.1:4820/", "this one's are in /b"]) expect(q).toContain(x);
+  const other = Bun.serve({ port: 0, fetch: () => Response.json({ app: "something else" }) });
+  expect(await riserAt(`http://127.0.0.1:${other.port}`)).toBeNull();
+  await other.stop(true);
 });

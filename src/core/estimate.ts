@@ -3,7 +3,7 @@
  * labour, plant and work let to others, then overheads, contingency, profit and any discount on the whole.
  */
 import { type Price, type Project, adopted, sheetName } from "./model";
-import { cableTotals, computeRuns, containmentTotals, metres, routeLengths } from "./runs";
+import { type CableTotal, cableTotals, computeRuns, containmentTotals, metres, orderBySheet, routeLengths } from "./runs";
 import { pointRows, pointTotals } from "./points";
 import { toCsv } from "./csv";
 
@@ -29,6 +29,8 @@ export interface Line {
   labour?: number;
   plant?: number;
   sub?: number;
+  /** Which of those are the project's defaults, the line having none of its own. */
+  given: (keyof Price)[];
   /** All of it, for one. Unset while it isn't priced. */
   cost?: number;
   costTotal?: number;
@@ -72,19 +74,25 @@ export interface Estimate {
 export const pence = (x: number): number => Math.round((x + Number.EPSILON) * 100) / 100;
 const plural = (n: number, s: string) => `${n} ${s}${n === 1 ? "" : "s"}`;
 
+/** Two rings and five runs, say. */
+export const pulled = (c: Pick<CableTotal, "runs" | "loops">): string => [c.loops && plural(c.loops, "loop"), c.runs - c.loops && plural(c.runs - c.loops, "run")].filter(Boolean).join(" and ");
+
 export function estimate(p: Project): Estimate {
   const r = p.rates;
   const onCost = (r.overheadPct || 0) / 100;
   const risk = (r.contingencyPct || 0) / 100;
   const lines: Line[] = [];
   /** `per` is how many the hours are for: one device, or 100 m. */
-  const add = (section: string, kind: LineKind, key: string, description: string, detail: string, q: { net: number; qty: number; wastePct?: number; unit: string }, x: Price, per = 1) => {
-    const line: Line = { section, ref: "", kind, key, description, detail, net: q.net, wastePct: q.wastePct ?? 0, qty: q.qty, unit: q.unit, markupPct: x.markup ?? r.markupPct ?? 0, ownMarkup: x.markup !== undefined };
+  const add = (section: string, kind: LineKind, key: string, description: string, detail: string, q: { net: number; qty: number; wastePct?: number; unit: string }, own: Price, per = 1, fill: Price = {}) => {
+    const given = (["supply", "hours", "plant", "sub"] as const).filter((k) => own[k] === undefined && fill[k] !== undefined);
+    const x: Price = { ...own, ...Object.fromEntries(given.map((k) => [k, fill[k]])) };
+    const line: Line = { section, ref: "", kind, key, description, detail, net: q.net, wastePct: q.wastePct ?? 0, qty: q.qty, unit: q.unit, given, markupPct: x.markup ?? r.markupPct ?? 0, ownMarkup: x.markup !== undefined };
     for (const k of ["supply", "plant", "sub"] as const) if (x[k] !== undefined) line[k] = x[k];
     if (x.hours !== undefined) line.hours = x.hours / per;
     if (line.hours !== undefined && r.labour !== undefined) line.labour = line.hours * r.labour;
     // Hours with no labour rate aren't a price.
-    const priced = [line.supply, line.hours, line.plant, line.sub].some((v) => v !== undefined) && !(line.hours && r.labour === undefined);
+    // Nor are the defaults on their own: a line with only those would look finished with its material missing.
+    const priced = [own.supply, own.hours, own.plant, own.sub].some((v) => v !== undefined) && !(line.hours && r.labour === undefined);
     if (priced) {
       line.cost = (line.supply ?? 0) + (line.labour ?? 0) + (line.plant ?? 0) + (line.sub ?? 0);
       line.costTotal = line.cost * line.qty;
@@ -97,13 +105,13 @@ export function estimate(p: Project): Estimate {
   for (const t of p.types) {
     if (t.kind === "riser") continue;
     const n = items.filter((i) => i.typeId === t.id).length;
-    if (n) add("Devices", "type", t.id, t.name || t.code, t.note, { net: n, qty: n, unit: "no." }, t);
+    if (n) add("Devices", "type", t.id, t.name || t.code, t.note, { net: n, qty: n, unit: "no." }, t, 1, r.defaults.type);
   }
   for (const c of containmentTotals(p)) {
     if (c.byOthers) continue;
-    add("Containment", "containment", c.kindId, c.name, `${plural(c.lengths, "length")}, including ${c.wastePct}% wastage`, { net: c.netM, qty: c.orderM, wastePct: c.wastePct, unit: "m" }, p.containment.find((x) => x.id === c.kindId)!, 100);
+    add("Containment", "containment", c.kindId, c.name, `${plural(c.lengths, "length")}, including ${c.wastePct}% wastage`, { net: c.netM, qty: c.orderM, wastePct: c.wastePct, unit: "m" }, p.containment.find((x) => x.id === c.kindId)!, 100, r.defaults.containment);
   }
-  for (const c of cableTotals(p, computeRuns(p).runs)) add("Cables", "cable", c.cableId, c.name, `${plural(c.runs, "run")}, including ${c.wastePct}% wastage`, { net: c.netM, qty: c.orderM, wastePct: c.wastePct, unit: "m" }, p.cables.find((x) => x.id === c.cableId)!, 100);
+  for (const c of cableTotals(p, computeRuns(p).runs)) add("Cables", "cable", c.cableId, c.name, `${pulled(c)}, including ${c.wastePct}% wastage`, { net: c.netM, qty: c.orderM, wastePct: c.wastePct, unit: "m" }, p.cables.find((x) => x.id === c.cableId)!, 100, r.defaults.cable);
   const pts = pointTotals(pointRows(p));
   const wired = pts.reduce((s, x) => s + x.wired, 0);
   const net = pts.reduce((s, x) => s + x.net, 0);
@@ -195,8 +203,19 @@ export function runsCsv(p: Project): string {
   const cables = new Map(p.cables.map((c) => [c.id, c.name]));
   const m = (x: number | undefined) => (x === undefined ? undefined : Math.round(x * 10) / 10);
   return toCsv(
-    ["Cable", "From", "To", "Bus", "Drawing", "Route", "Route m", "On containment m", "Allowance m", "Cables", "Total m"],
-    computeRuns(p).runs.map((r) => [cables.get(r.cableId) ?? "", r.from, r.to, r.bus ?? "", sheetName(sheets.get(r.sheetId)!), wayOf(r), m(r.routeM), m(r.onM), m(r.allowanceM), r.qty, m(r.totalM)]),
+    ["Cable", "From", "To", "Loop", "Drawing", "Route", "Route m", "On containment m", "Allowance m", "Cables", "Total m"],
+    computeRuns(p).runs.map((r) => [cables.get(r.cableId) ?? "", r.from, r.to, r.loop ?? "", sheetName(sheets.get(r.sheetId)!), wayOf(r), m(r.routeM), m(r.onM), m(r.allowanceM), r.qty, m(r.totalM)]),
+  );
+}
+
+/** What to order, a sheet at a time and then for the whole job. */
+export function orderCsv(p: Project): string {
+  const { runs } = computeRuns(p);
+  const name = new Map(p.sheets.map((s) => [s.id, sheetName(s)]));
+  const row = (where: string, title: string, c: CableTotal) => [where, title, c.name, c.loops, c.runs - c.loops, Math.round(c.netM * 10) / 10, Math.round(c.allowanceM * 10) / 10, c.wastePct, c.orderM, c.drums];
+  return toCsv(
+    ["Drawing", "Title", "Cable", "Loops", "Separate runs", "Measured m", "Of which allowances m", "Wastage %", "To order m", "Drums"],
+    [...orderBySheet(p, runs).flatMap((s) => s.cables.map((c) => row(name.get(s.sheetId)!, p.sheets.find((x) => x.id === s.sheetId)!.title, c))), ...cableTotals(p, runs).map((c) => row("Whole job", "", c))],
   );
 }
 

@@ -1,12 +1,14 @@
+import { drawingPages, readPages, sayPages } from "../src/web/pages";
 import { describe, expect, test } from "bun:test";
 import { checks } from "../src/core/checks";
 import { toCsv } from "../src/core/csv";
-import { bySheet, estimate, quoted } from "../src/core/estimate";
+import { bySheet, estimate, orderCsv, quoted } from "../src/core/estimate";
 import { adopt, cutOff, mergeSuggestions, revise, suggest } from "../src/core/link";
 import { crop, findSimilar, reshaped } from "../src/core/match";
-import { type Item, type Project, checkProject, newProject, newType } from "../src/core/model";
+import { type Item, type Project, checkProject, newProject, newType, tidyLoops } from "../src/core/model";
 import { ferruleCsv, pointRows } from "../src/core/points";
-import { busOrder, cableTotals, computeRuns, lengthOf, routeLengths } from "../src/core/runs";
+import { shareOut } from "../src/core/containment";
+import { cableTotals, computeRuns, lengthOf, loopTotals, orderBySheet, routeLengths } from "../src/core/runs";
 import { type Word, families, legendName, patternTest, readTitleBlock, splitLine } from "../src/core/text";
 import { VAVS, raster } from "./sheet";
 
@@ -131,16 +133,83 @@ describe("runs", () => {
     expect(cableTotals(p, runs)[0]).toMatchObject({ netM: 0, unscaled: 2 });
     expect(checks(p).some((c) => c.level === "stop" && c.text.includes("no scale"))).toBe(true);
   });
-  test("a bus goes from one to the next, and splits at its most", () => {
+  test("a daisy chain goes from one to the next, and splits at its most", () => {
     const { p, dev } = job();
     p.cables[2]!.busMax = 2;
     dev.cables.push({ id: "r", cableId: p.cables[2]!.id, to: "bus", allowance: 0, qty: 1 });
     p.items.push(item("dev", "s1", "FCU-3", 400, 100));
     const { runs } = computeRuns(p);
-    expect(new Set(runs.map((r) => r.bus)).size).toBe(2);
+    expect(new Set(runs.map((r) => r.loop)).size).toBe(2);
     expect(runs.filter((r) => r.from === "OS-1").length).toBe(2);
     const line = [3, 1, 2].map((n) => item("dev", "s1", `${n}`, n * 100, 0));
-    expect(busOrder({ x: 0, y: 0 }, line).map((i) => i.tag)).toEqual(["1", "2", "3"]);
+    const straight = (a: { x: number; y: number }, b: { x: number; y: number }) => Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+    expect(shareOut({ x: 0, y: 0 }, line, 1, straight, false)[0]!.map((i) => i.tag)).toEqual(["1", "2", "3"]);
+  });
+  test("a ring comes back to the outstation, and is one run whatever's on it", () => {
+    const { p, dev } = job();
+    const yy = p.cables.find((c) => c.name.startsWith("YY"))!;
+    dev.cables.push({ id: "r", cableId: yy.id, to: "ring", allowance: 2, qty: 1 });
+    p.items = [item("os", "s1", "OS-1", 100, 100), item("dev", "s1", "A", 300, 100), item("dev", "s1", "B", 300, 300), item("dev", "s1", "C", 100, 300)];
+    const { runs } = computeRuns(p);
+    // Four sides of 20 m, and 2 m allowed on each.
+    expect(runs.map((r) => r.back ?? false)).toEqual([false, false, false, true]);
+    expect(runs.at(-1)).toMatchObject({ toId: "i-OS-1", routeM: 20 });
+    expect(cableTotals(p, runs)[0]).toMatchObject({ runs: 1, loops: 1, netM: 88, allowanceM: 8, orderM: 97 });
+    expect(loopTotals(runs)).toMatchObject([{ units: 3, as: "ring", totalM: 88, name: "OS-1 ring 1" }]);
+    dev.cables[0]!.to = "bus";
+    expect(cableTotals(p, computeRuns(p).runs)[0]).toMatchObject({ runs: 1, netM: 66 });
+    dev.cables[0]!.to = "panel";
+    expect(cableTotals(p, computeRuns(p).runs)[0]).toMatchObject({ runs: 3, loops: 0, netM: 86 });
+  });
+  test("devices are shared between two rings, near ones together", () => {
+    const { p, dev } = job();
+    dev.cables.push({ id: "r", cableId: p.cables[3]!.id, to: "ring", loops: 2, allowance: 0, qty: 1 });
+    p.items = [item("os", "s1", "OS-1", 500, 100), ...[100, 150, 200, 800, 850, 900].map((x, i) => item("dev", "s1", `D${i}`, x, 200))];
+    const { runs } = computeRuns(p);
+    const on = (n: number) => runs.filter((r) => r.loop === `OS-1 ring ${n}` && r.itemId).map((r) => r.to).sort();
+    expect([on(1), on(2)].sort()).toEqual([["D0", "D1", "D2"], ["D3", "D4", "D5"]]);
+  });
+  test("a loop picked by hand takes the place of the type's own cable of that kind", () => {
+    const { p, dev } = job();
+    const cableId = p.cables[3]!.id;
+    dev.cables.push({ id: "r", cableId, to: "panel", allowance: 0, qty: 1 }, { id: "s", cableId: p.cables[0]!.id, to: "panel", allowance: 0, qty: 1 });
+    p.loops.push({ id: "l", name: "Ring A", cableId, itemIds: ["i-FCU-1", "i-FCU-2", "gone"], as: "ring", allowance: 1, qty: 1 });
+    const { runs } = computeRuns(p);
+    expect(runs.filter((r) => r.cableId === cableId).every((r) => r.loop === "Ring A")).toBe(true);
+    expect(runs.filter((r) => r.cableId === cableId).length).toBe(3);
+    expect(runs.filter((r) => r.ruleId === "s").length).toBe(2);
+    tidyLoops(p);
+    expect(p.loops[0]!.itemIds).toEqual(["i-FCU-1", "i-FCU-2"]);
+    p.items = [];
+    tidyLoops(p);
+    expect(p.loops).toEqual([]);
+  });
+  test("a shared radial goes to the first of a pair, with a link on to the next", () => {
+    const { p, dev } = job();
+    const four = p.cables.find((c) => c.name.endsWith("4-core"))!;
+    dev.cables.push({ id: "r", cableId: four.id, to: "shared", allowance: 1, qty: 1 });
+    p.items = [item("os", "s1", "OS-1", 100, 100), ...[[300, 100], [320, 100], [100, 400], [100, 440], [60, 60]].map(([x, y], i) => item("dev", "s1", `D${i + 1}`, x!, y!))];
+    const pairs = () => loopTotals(computeRuns(p).runs).map((l) => computeRuns(p).runs.filter((r) => r.loopId === l.loopId).map((r) => r.to));
+    // Two cores each of four: two on a radial.
+    expect(pairs().map((x) => x.join()).sort()).toEqual(["D1,D2", "D3,D4", "D5"]);
+    expect(cableTotals(p, computeRuns(p).runs)[0]).toMatchObject({ runs: 3, loops: 0, netM: 22 + 34 + 8 + 5 });
+    // The link in another cable.
+    dev.cables[0]!.linkCableId = p.cables[0]!.id;
+    expect(cableTotals(p, computeRuns(p).runs).map((c) => c.netM).sort((a, b) => a - b)).toEqual([8, 61]);
+    dev.cables[0]!.share = 3;
+    expect(checks(p).some((c) => c.text.includes("need 6 cores"))).toBe(true);
+  });
+  test("each sheet has what to order for it", () => {
+    const { p, dev } = job();
+    dev.cables.push({ id: "r", cableId: p.cables[0]!.id, to: "panel", allowance: 0, qty: 1 });
+    p.cables[0]!.drum = 10;
+    p.sheets.push({ ...p.sheets[0]!, id: "s2", number: "EX-2" });
+    p.items.push(item("os", "s2", "OS-2", 100, 100), item("dev", "s2", "FCU-20", 200, 100));
+    const { runs } = computeRuns(p);
+    const by = orderBySheet(p, runs);
+    expect(by.map((s) => s.sheetId)).toEqual(["s1", "s2"]);
+    expect(by[1]!.cables[0]).toMatchObject({ netM: 10, orderM: 11, drums: 2 });
+    expect(orderCsv(p).split("\r\n").length).toBeGreaterThan(3);
   });
   test("a route drawn by hand is measured, and dropped once an end changes", () => {
     const { p, dev } = job();
@@ -164,6 +233,20 @@ describe("runs", () => {
     const r = computeRuns(p);
     expect(r.problems).toEqual([]);
     expect(r.runs.at(-1)).toMatchObject({ from: "RISER-1", to: "FCU-20", routeM: 10, totalM: 22 });
+  });
+});
+
+describe("defaults", () => {
+  test("fill what a line hasn't, and don't price it alone", () => {
+    const { p, dev } = job();
+    p.rates.labour = 40;
+    p.rates.defaults.type = { hours: 2, plant: 5 };
+    let l = estimate(p).lines.find((l) => l.key === "dev")!;
+    expect([l.hours, l.plant, l.given, l.cost]).toEqual([2, 5, ["hours", "plant"], undefined]);
+    dev.supply = 100;
+    dev.plant = 0;
+    l = estimate(p).lines.find((l) => l.key === "dev")!;
+    expect([l.cost, l.given]).toEqual([180, ["hours"]]);
   });
 });
 
@@ -277,4 +360,34 @@ test("a project that isn't whole is refused", () => {
   const { p } = job();
   expect(checkProject(structuredClone(p)).name).toBe("Example");
   for (const x of [null, {}, { ...p, format: 99 }, { ...p, items: undefined }, { ...p, types: [] }]) expect(() => checkProject(x)).toThrow();
+});
+
+test("wired to a type that's on another floor, by the riser", () => {
+  const { p, dev } = job();
+  const panel = newType({ name: "Leak panel", code: "LDP" });
+  p.types.push(panel, newType({ id: "ris", name: "Riser", kind: "riser" }));
+  dev.cables.push({ id: "z", cableId: p.cables[0]!.id, to: "nearest", targetTypeId: panel.id, allowance: 1, qty: 1 });
+  p.sheets.push({ ...p.sheets[0]!, id: "s2" });
+  p.items = [item("os", "s1", "OS-1", 100, 100), item(panel.id, "s1", "LDP-1", 100, 200), item("ris", "s2", "R", 100, 100, { extraM: 4 } as Partial<Item>), item("dev", "s2", "D1", 200, 100)];
+  expect(computeRuns(p).problems.length + computeRuns(p).runs.length).toBe(1);
+  expect(computeRuns(p).runs[0]).toMatchObject({ from: "R", to: "D1", totalM: 15 });
+});
+test("a longer one of a symbol, found at both its ends, is one", () => {
+  const p = newProject("x");
+  const s = { id: "s1", fileId: "f1", page: 1, w: 1000, h: 800, number: "EX-1", title: "", rev: "", exclude: [], history: [] };
+  const type = newType({ code: "FCU", pattern: "FCU-*" });
+  const at = (x: number, y: number, score: number) => ({ x, y, w: 50, h: 36, score });
+  p.sheets.push(s);
+  const got = suggest(type, s, [{ text: "FCU-01", box: { x: 100, y: 70, w: 40, h: 10 } }], [at(100, 100, 0.8), at(100, 128, 0.85), at(400, 400, 0.9)]);
+  expect(got.map((i) => [i.tag, i.x, i.y, i.h])).toEqual([["FCU-01", 125, 132, 64], ["", 425, 418, 36]]);
+});
+
+describe("pages", () => {
+  test("typed as for printing, and guessed by size", () => {
+    expect(readPages("78-82, 90 4 , 5 – 6, 400, x", 100)).toEqual([4, 5, 6, 78, 79, 80, 81, 82, 90]);
+    expect(sayPages([4, 6, 7, 8, 90])).toBe("4, 6-8, 90");
+    const [a4, a1] = [{ w: 595, h: 842 }, { w: 2384, h: 1684 }];
+    expect(drawingPages([a4, a4, a1, a1, a4])).toEqual([3, 4]);
+    expect(drawingPages([a1, a1])).toEqual([1, 2]);
+  });
 });

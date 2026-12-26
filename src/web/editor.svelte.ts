@@ -1,14 +1,15 @@
 /** The open project: every change goes through `edit`, which keeps the undo and saves. */
-import { type Company, type DeviceType, type Item, type PdfFile, type Project, type Pt, type Sheet, newId, newType, noCompany } from "../core/model";
+import { type Company, type DeviceType, type Item, type Loop, type LoopKind, type PdfFile, type Project, type Pt, type Sheet, newId, newType, nextColour, noCompany, tidyLoops } from "../core/model";
 import { computeRuns, routeLengths } from "../core/runs";
 import { checks } from "../core/checks";
 import { adopt, mergeSuggestions, revise } from "../core/link";
 import { type Family, isGeneric, legendName, readTitleBlock } from "../core/text";
-import { usualName } from "../core/presets";
+import { cableMax, usualName } from "../core/presets";
 import { titleStrip } from "../core/strip";
-import { ApiError, at, call, loadProject, saveProject, upload } from "./api";
+import { ApiError, at, call, loadProject, saveProject, send, upload } from "./api";
 import { greySheet, openPdf, sheetText } from "./pdf";
 import { search } from "./detect";
+import { drawingPages } from "./pages";
 import { say } from "./ui.svelte";
 
 export type Tool = "select" | "example" | "exclude" | "place" | "scale" | "measure" | "run" | "tray";
@@ -41,6 +42,8 @@ export class Editor {
   tool = $state<Tool>("select");
   hidden = $state.raw<string[]>([]);
   busy = $state("");
+  /** Which pages of a long document to add. */
+  asking = $state.raw<{ name: string; sizes: { w: number; h: number }[]; guess: number[]; ok: (pages: number[] | null) => void } | null>(null);
   /** Ask the drawing to bring something into view. */
   look = $state.raw<{ ids: string[]; n: number } | null>(null);
   canUndo = $state(false);
@@ -80,7 +83,10 @@ export class Editor {
    * out of sight let theirs go; the server says where the project has got to when one comes back.
    */
   private listen = () => {
-    if (document.hidden) return this.deaf();
+    if (document.hidden) {
+      void this.flush();
+      return this.deaf();
+    }
     if (this.events) return;
     this.events = new EventSource(at(this.id, "/events"));
     this.events.addEventListener("saved", (e) => {
@@ -88,7 +94,19 @@ export class Editor {
       if (this.saving === "saved") void this.reload("Changed somewhere else, so it's been loaded again");
       else this.saving = "clash";
     });
+    // Riser is closing: save what's waiting, and say whether it was.
+    this.events.addEventListener("closing", async (e) => {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+      await this.flush();
+      await send("POST", `/api/pages/${e.data}`, { saved: this.saving === "saved" }).catch(() => {});
+    });
+    // Another version in its place: its own page is needed.
+    this.events.addEventListener("riser", (e) => {
+      this.riser ||= e.data;
+      if (e.data !== this.riser && this.saving === "saved") location.reload();
+    });
   };
+  private riser = "";
   private deaf = () => {
     this.events?.close();
     this.events = undefined;
@@ -138,6 +156,7 @@ export class Editor {
   edit(change: (p: Project) => void, key = "") {
     const next = structuredClone(this.project);
     change(next);
+    tidyLoops(next);
     if (!key || key !== this.lastKey) {
       this.undos.push(this.project);
       if (this.undos.length > 80) this.undos.shift();
@@ -249,9 +268,19 @@ export class Editor {
         const kept = await upload(this.id, f);
         const doc = await openPdf(this.id, kept.id);
         kept.pages = doc.numPages;
+        const sizes = await Promise.all(Array.from({ length: doc.numPages }, async (_, i) => { const v = (await doc.getPage(i + 1)).getViewport({ scale: 1 }); return { w: v.width, h: v.height }; }));
+        let pages = drawingPages(sizes);
+        // A set of drawings is added whole; a long document, or one with letters in it, is asked about.
+        if (pages.length < sizes.length || sizes.length > 30) {
+          this.busy = "";
+          const said = await new Promise<number[] | null>((ok) => (this.asking = { name: f.name, sizes, guess: pages, ok }));
+          this.asking = null;
+          if (!said) continue;
+          pages = said;
+        }
         const sheets: Sheet[] = [];
-        for (let n = 1; n <= doc.numPages; n++) {
-          if (doc.numPages > 1) this.busy = `Reading ${f.name}, page ${n} of ${doc.numPages}…`;
+        for (const [i, n] of pages.entries()) {
+          if (pages.length > 1) this.busy = `Reading ${f.name}, page ${n}, ${i + 1} of ${pages.length}…`;
           sheets.push(await this.readSheet(kept, n));
         }
         this.edit((p) => {
@@ -271,7 +300,8 @@ export class Editor {
     const s: Sheet = { id: newId(), fileId: file.id, page, w: vp.width, h: vp.height, number: "", title: "", rev: "", exclude: [], history: [] };
     const { lines } = await sheetText(this.id, s);
     const k = Math.min(1, 1600 / Math.max(s.w, s.h));
-    const strip = titleStrip(await greySheet(this.id, s, k), k);
+    // A4 is a letter or a schedule, whose columns look like a strip.
+    const strip = Math.max(s.w, s.h) > 900 ? titleStrip(await greySheet(this.id, s, k), k) : undefined;
     if (strip) s.exclude.push(strip);
     const inStrip = strip ? lines.filter((l) => l.box.x + l.box.w / 2 >= strip.x && l.box.y + l.box.h / 2 >= strip.y) : lines;
     const t = readTitleBlock(inStrip);
@@ -314,6 +344,14 @@ export class Editor {
   /** Start a type from a family of tags on the sheet, and suggest what's found. */
   async takeOff(f: Family) {
     const s = this.sheet!;
+    // Tagged another way on this sheet, AB/01 for AB-01: the same type still.
+    const had = this.project.types.find((t) => t.code === f.code && t.pattern && !generic(t));
+    if (had && !isGeneric(f.pattern)) {
+      this.editType(had.id, (t) => (t.pattern = `${t.pattern}, ${f.pattern}`));
+      this.typeId = had.id;
+      this.picked = [];
+      return this.find([s.id]);
+    }
     const { lines } = await sheetText(this.id, s);
     let name = legendName(lines, f.code, s.exclude) || usualName(f.code) || f.code;
     if (this.project.types.some((t) => t.name === name)) name += `, ${f.code}`;
@@ -374,6 +412,32 @@ export class Editor {
       });
     return hosts.length;
   }
+  /** Put devices on one length of cable from their outstation, one after the next: a loop to a sheet, picked when it's made. */
+  loop(ids: string[], as: LoopKind) {
+    const p = this.project;
+    const items = p.items.filter((i) => ids.includes(i.id) && i.status === "adopted" && p.types.find((t) => t.id === i.typeId)!.kind === "device");
+    if (!items.length) return say("Pick devices that have been adopted", "error");
+    // The cable their type already loops, or its power cable; it can be changed on the loop.
+    const rules = [...new Set(items.map((i) => i.typeId))].flatMap((id) => p.types.find((t) => t.id === id)!.cables);
+    const rule = as === "shared" ? (rules.find((c) => c.to === "shared") ?? rules.find((c) => c.to === "panel")) : rules.find((c) => c.to === "ring") ?? rules.find((c) => c.to === "bus") ?? rules.find((c) => p.cables.find((x) => x.id === c.cableId)?.name.startsWith("YY"));
+    const cableId = rule?.cableId ?? (p.cables.find((c) => c.name.startsWith("YY")) ?? p.cables[0])?.id;
+    if (!cableId) return say("There's no cable in this project yet", "error");
+    const made: Loop[] = [];
+    this.edit((p) => {
+      const on = new Set(items.map((i) => i.id));
+      for (const l of p.loops) if (l.cableId === cableId) l.itemIds = l.itemIds.filter((id) => !on.has(id));
+      for (const sheetId of new Set(items.map((i) => i.sheetId))) {
+        const word = { ring: "Ring", chain: "Chain", shared: "Radial" }[as];
+        let n = 1;
+        while (p.loops.some((l) => l.name === `${word} ${n}`)) n++;
+        const l: Loop = { id: newId(), name: `${word} ${n}`, cableId, itemIds: items.filter((i) => i.sheetId === sheetId).map((i) => i.id), as, ...(as === "shared" && rule?.linkCableId ? { linkCableId: rule.linkCableId } : {}), allowance: rule?.allowance ?? 3, qty: rule?.qty ?? 1 };
+        p.loops.push(l);
+        made.push(l);
+      }
+    });
+    const first = this.runs.runs.find((r) => r.loopId === made[0]!.id);
+    if (first) this.pick({ sheet: first.sheetId, run: first.key });
+  }
   removeItems(ids: string[]) {
     const set = new Set(ids);
     this.edit((p) => {
@@ -397,5 +461,15 @@ export class Editor {
       for (const t of p.types) t.examples = t.examples.filter((e) => e.sheetId !== id);
     });
   }
+}
+/** A cable of the project's by its id, or one from the library (`lib:` and its name) added to it. */
+export function cableFrom(p: Project, v: string): string {
+  if (!v.startsWith("lib:")) return v;
+  const name = v.slice(4);
+  const had = p.cables.find((c) => c.name === name);
+  if (had) return had.id;
+  const id = newId();
+  p.cables.push({ id, name, colour: nextColour(p.cables.map((c) => c.colour)), busMax: cableMax(name) });
+  return id;
 }
 export const generic = (t: DeviceType) => isGeneric(t.pattern);

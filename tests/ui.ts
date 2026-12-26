@@ -6,6 +6,7 @@ import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PDFDocument } from "pdf-lib";
 import puppeteer from "puppeteer-core";
 import type { Item, Project } from "../src/core/model";
 import { OUTSTATION, VAVS, sheet } from "./sheet";
@@ -15,7 +16,8 @@ if (!chrome) throw new Error("No Chrome found: set CHROME to its path");
 const dir = await mkdtemp(join(tmpdir(), "riser-ui-"));
 const port = 4950;
 const root = `http://127.0.0.1:${port}`;
-const server = Bun.spawn([...(process.env.RISER ? [process.env.RISER] : ["bun", "src/server/main.ts"]), "--port", String(port), "--projects", join(dir, "projects"), "--no-open"], { stdout: "ignore", stderr: "inherit" });
+const run = () => Bun.spawn([...(process.env.RISER ? [process.env.RISER] : ["bun", "src/server/main.ts"]), "--port", String(port), "--projects", join(dir, "projects"), "--no-open"], { stdout: "ignore", stderr: "inherit" });
+let server = run();
 const browser = await puppeteer.launch({ executablePath: chrome, headless: true, args: ["--no-sandbox"], defaultViewport: { width: 1600, height: 900 } });
 let failed = 0;
 const ok = (what: string, got: unknown, want: unknown = true) => {
@@ -24,7 +26,8 @@ const ok = (what: string, got: unknown, want: unknown = true) => {
   console.log(`${good ? "ok  " : "FAIL"} ${what}${good ? "" : `: got ${JSON.stringify(got)}, not ${JSON.stringify(want)}`}`);
 };
 try {
-  for (let i = 0; i < 50 && !(await fetch(`${root}/api/health`).catch(() => null)); i++) await Bun.sleep(100);
+  const up = async () => { for (let i = 0; i < 50 && !(await fetch(`${root}/api/health`).catch(() => null)); i++) await Bun.sleep(100); };
+  await up();
   const pg = await browser.newPage();
   pg.on("pageerror", (e) => ok(`no error on the page: ${(e as Error).message}`, false));
   const click = (t: string, sel = "button") =>
@@ -100,18 +103,19 @@ try {
     await Bun.write(f, bytes);
     return f;
   };
-  const upload = async (file: string) => {
+  const upload = async (file: string, asks = false) => {
     await (await pg.$("input[data-pdfs]"))!.uploadFile(file);
-    await idle();
+    if (!asks) await idle();
   };
-  const start = async (name: string, file: string) => {
+  const start = async (name: string, file: string, asks = false) => {
     await pg.goto("about:blank");
     await pg.goto(`${root}/`);
     await pg.waitForSelector("form input");
     await pg.type("form input", name);
     await click("Create project");
     await pg.waitForSelector(".drop");
-    await upload(file);
+    await upload(file, asks);
+    if (asks) return;
     await bench("Takeoff");
     await pg.waitForSelector(".viewer");
     await idle();
@@ -176,7 +180,30 @@ try {
     await pg.mouse.click(...(await on(520, 700)));
     await pg.waitForSelector("input[aria-label=Metres]");
     await pg.type("input[aria-label=Metres]", "8");
+    ok("told what it makes the scale before it's set", await pg.evaluate(() => /1:56\.7.*13% longer/s.test(document.querySelector<HTMLElement>("form")!.innerText)));
     await click("Set scale", "form button");
+    ok("and that it's set", await pg.evaluate(() => [...document.querySelectorAll<HTMLElement>(".toast")].some((x) => x.innerText.includes("EX-M-101 is 1:56.7"))));
+    ok("the scale is on the drawing and in the footer", await pg.evaluate(() => [".viewer .scale", "footer .scale"].map((x) => document.querySelector<HTMLElement>(x)!.innerText.includes("1:56.7 measured"))), [true, true]);
+    ok("and kept", Math.round((await state()).sheets[0]!.scale!.mmPerPt * 100) / 100, 20);
+    /** The bar's length on the screen, against its metres on the sheet: 50 points to a metre here. */
+    const bar = () => pg.evaluate(() => {
+      const b = document.querySelector<HTMLElement>(".viewer .scale .bar")!;
+      const k = Number(document.querySelector(".viewer svg g")!.getAttribute("transform")!.match(/scale\(([\d.e-]+)/)![1]);
+      return { m: Number(b.dataset.m), out: Math.abs(parseFloat(b.style.width) / (50 * k) - Number(b.dataset.m)) };
+    });
+    const lengths: number[] = [];
+    for (let i = 0; i < 7; i++) {
+      const b = await bar();
+      if (b.out > 0.001) ok(`the scale bar is right at ${b.m} m`, false);
+      lengths.push(b.m);
+      await pg.keyboard.press("+");
+      await pg.keyboard.press("+");
+      await Bun.sleep(60);
+    }
+    ok("the scale bar keeps to round lengths as it's zoomed", new Set(lengths).size > 2 && lengths.every((m) => [0.1, 0.2, 0.5, 1, 2, 5, 10, 20].includes(m)));
+    await shot("scale");
+    await pg.keyboard.press("f");
+    await Bun.sleep(100);
     s = await summary();
     // 700 + 300 points at 20 mm each, and 3 m allowed.
     ok("measured", Math.abs(s.runs.find((r: any) => r.to === "VAV-01-001").totalM - 23) < 0.2);
@@ -214,7 +241,7 @@ try {
     await prop("Name", "Supply air sensor");
     await prop("Code", "SAT");
     await click("+ Cable");
-    await prop("Goes", "To the nearest Variable");
+    await prop("Runs as", "To the nearest Variable");
     await prop("One beside every", "Variable");
     await click("Add them");
     p = await state();
@@ -222,6 +249,54 @@ try {
     ok("a sensor to every VAV", adopted(p, "SAT").map((i) => i.tag).sort(), ["VAV-01-001-SAT", "VAV-01-002-SAT", "VAV-01-003-SAT", "VAV-01-004-SAT", "VAV-A01-SAT"]);
     s = await summary();
     ok("each wired to its own", s.runs.filter((r: any) => r.to.endsWith("-SAT")).every((r: any) => r.to === `${r.from}-SAT`));
+
+    // Rings: every one on a cable, from the drawing's right-click, then the type's own cable as one.
+    await pg.keyboard.press("Escape");
+    await pg.mouse.click(...(await on(VAVS[1]!.x, VAVS[1]!.y)), { button: "right" });
+    await pg.waitForSelector(".menu");
+    await shot("menu");
+    await click("Pick every", ".menu button");
+    await pg.mouse.click(...(await on(VAVS[1]!.x, VAVS[1]!.y)), { button: "right" });
+    await click("Ring them", ".menu button");
+    p = await state();
+    ok("ringed on one cable", [p.loops.length, p.loops[0]!.itemIds.length, p.loops[0]!.as], [1, 5, "ring"]);
+    ok("a loop is one run, with a length more than its devices", await (async () => { s = await summary(); const l = s.loops[0]; return [l.units, s.runs.filter((x: any) => x.loopId === l.loopId).length]; })(), [5, 6]);
+    ok("its properties say what's on it", await says("Devices on it"), "5");
+    await shot("ring");
+    await prop("Runs as", "Daisy chain");
+    ok("a chain hasn't the way back", (await summary()).runs.filter((x: any) => x.loopId).length, 5);
+    await click("Undo this chain");
+    ok("undone", (await state()).loops.length, 0);
+    // Two at once, shared on a radial.
+    for (const [i, v] of VAVS.slice(0, 2).entries()) {
+      if (i) await pg.keyboard.down("Control");
+      await pg.mouse.click(...(await on(v.x, v.y)));
+      if (i) await pg.keyboard.up("Control");
+      await Bun.sleep(120);
+    }
+    await click("Share one radial");
+    ok("two on a shared radial, linked", await (async () => { s = await summary(); const l = s.loops[0]; return [l.as, l.units, s.runs.filter((x: any) => x.loopId === l.loopId).map((x: any) => x.from.slice(0, 3))]; })(), ["shared", 2, ["OS-", "VAV"]]);
+    await click("Undo this radial");
+    await pg.keyboard.press("Escape");
+    await click("Variable air volume box", ".browser button");
+    await click("+ Cable");
+    await prop("Cable", "YY control cable, 3-core 1.5");
+    await prop("Runs as", "Ring");
+    await prop("Rings", "2");
+    s = await summary();
+    ok("a cable from the library, in two rings", [s.loops.length, s.loops[0].as, s.cables.find((c: any) => c.name === "YY control cable, 3-core 1.5 mm²").runs], [2, "ring", 2]);
+    await bench("Runs");
+    await Bun.sleep(300);
+    await click("Cable to order");
+    ok("what to order is listed", await pg.evaluate(() => /YY control cable, 3-core.*2 loops/s.test(document.querySelector<HTMLElement>(".dgrid")!.innerText)));
+    await shot("order");
+    await click("Cable runs");
+    await bench("Takeoff");
+    await pg.keyboard.press("Escape");
+    await pg.keyboard.press("Escape");
+    await click("Variable air volume box", ".browser button");
+    await pg.evaluate(() => [...document.querySelectorAll("button")].filter((b) => b.innerText === "Take off").at(-1)!.click());
+    ok("and taken off again", (await state()).types[0]!.cables.length, 1);
 
     // A run by hand.
     await click("Draw run");
@@ -301,6 +376,16 @@ try {
     ok("priced", s.estimate.lines[0].cost, 120);
     await keys("Control", "z");
     ok("undone", (await state()).rates.markupPct, 0);
+    // The defaults row: on every line that hasn't its own.
+    await cell("Each device", "plant");
+    await pg.keyboard.type("7");
+    await pg.keyboard.press("Enter");
+    s = await summary();
+    ok("a default goes to every line of its kind", [s.estimate.lines[0].plant, s.estimate.lines[0].given, s.estimate.lines[1].plant, s.estimate.lines[1].cost === undefined], [7, ["plant"], 7, true]);
+    await cell("Variable air volume box", "plant");
+    await pg.keyboard.type("0");
+    await pg.keyboard.press("Enter");
+    ok("and a line's own is used instead", (await summary()).estimate.lines[0].plant, 0);
     await cell("Add a line", "what");
     await pg.keyboard.type("Commissioning");
     await pg.keyboard.press("Enter");
@@ -323,7 +408,8 @@ try {
     await pg.evaluate(() => { const x = [...document.querySelectorAll<HTMLElement>(".set .pgrid .row")].filter((r) => r.querySelector("label")!.textContent === "Name")[1]!.querySelector("input")!; x.value = "Example Controls"; x.dispatchEvent(new Event("change", { bubbles: true })); });
     await bench("Bid");
     // The paper: a logo in any format the browser reads, and a price typed over an unfinished estimate.
-    const made = () => pg.waitForFunction(() => [...document.querySelectorAll("button")].some((b) => b.innerText === "Download PDF" && !b.disabled), { timeout: 30000 });
+    const previewed = () => pg.waitForFunction(() => document.querySelector(".view [role=status]")?.textContent?.startsWith("Preview") && document.querySelector(".pages canvas[data-drawn]"), { timeout: 30000 });
+    const kept = () => (existsSync(join(dir, "projects")) ? [...new Bun.Glob("*/exports/*.pdf").scanSync(join(dir, "projects"))] : []);
     await (await pg.$("input[accept='image/*']"))!.uploadFile(await write("logo.svg", new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="300" height="90"><rect width="90" height="90" fill="#17456b"/><circle cx="180" cy="45" r="40" fill="#e8590c"/></svg>')));
     await Bun.sleep(500);
     const paper = await (await fetch(`${root}/api/paper`)).json() as any;
@@ -335,14 +421,16 @@ try {
     await prop("Price to quote", "4950");
     await prop("Scope", "Controls to level 1");
     ok("price typed", (await state()).bid.price, 4950);
-    await click("Make the quotation");
-    await made();
-    await Bun.sleep(1500);
+    await previewed();
+    ok("the quotation is previewed, and nothing's kept yet", kept(), []);
     await shot("quotation");
     await click("Detailed pack");
-    await click("Make the bid pack");
-    await made();
-    ok("quotation and bid pack made", true);
+    await previewed();
+    ok("and the bid pack, every page of it", await pg.$$eval(".pages canvas", (x) => x.length > 5));
+    await shot("pack");
+    await click("Export bid pack PDF");
+    await pg.waitForFunction(() => [...document.querySelectorAll<HTMLElement>(".toast")].some((x) => x.innerText.includes("exports folder")), { timeout: 30000 });
+    ok("exported and kept", kept().length, 1);
     ok("the scope is there for both", await pg.evaluate(() => [...document.querySelectorAll("textarea")].some((x) => x.value === "Controls to level 1")));
     // The clash: both change it before either saves.
     const now = await (await fetch(url)).json() as Project;
@@ -357,6 +445,18 @@ try {
   console.log("\nAwkward drawings");
   await start("Several pages", await write("pages.pdf", await sheet({ pages: 3 })));
   ok("a sheet to each page", (await state()).sheets.map((s) => s.page), [1, 2, 3]);
+  {
+    // A proposal: letters, then the drawings.
+    const doc = await PDFDocument.load(await sheet({ pages: 2 }));
+    for (let i = 0; i < 3; i++) doc.insertPage(0, [595, 842]);
+    await start("Proposal", await write("proposal.pdf", await doc.save()), true);
+    await pg.waitForSelector(".pages input");
+    ok("the drawings picked out of a proposal", await pg.$eval(".pages input", (x) => (x as HTMLInputElement).value), "4-5");
+    await shot("pages");
+    await click("Add 2 pages");
+    await idle();
+    ok("and only those added", (await state()).sheets.map((s) => s.page), [4, 5]);
+  }
   await pg.goto(`${root}/#/`);
   await pg.waitForSelector(".tri[aria-expanded]");
   await pg.click("[aria-label^='Several pages']");
@@ -371,6 +471,16 @@ try {
   await example(VAVS[0]!.x, VAVS[0]!.y);
   ok("found by symbol alone", await review(), "5 to review");
   await state();
+  console.log("\nClosing for another Riser");
+  const mine = await id();
+  await pg.evaluate(() => { const x = document.querySelector<HTMLInputElement>("input.name")!; x.value = "Named as it closed"; x.dispatchEvent(new Event("change", { bubbles: true })); });
+  const quit = await fetch(`${root}/api/quit`, { method: "POST" });
+  await server.exited;
+  ok("what wasn't saved yet is, before it closes", [quit.status, JSON.parse(await Bun.file(join(dir, "projects", mine, "project.json")).text()).name], [200, "Named as it closed"]);
+  if (process.env.EXTRA) {
+    server = run();
+    await up();
+  }
   for (const f of (process.env.EXTRA ?? "").split(",").filter(Boolean)) {
     console.log(`\n${f}`);
     await pg.goto("about:blank");
@@ -386,7 +496,6 @@ try {
     if (p.sheets.length) {
       await bench("Bid");
       await click("Detailed pack");
-      await click("Make the bid pack");
       await Bun.sleep(3000);
       const r = await fetch(`${root}/api/projects/${await id()}/bid`, { method: "POST" });
       if (process.env.SHOTS) await Bun.write(join(process.env.SHOTS, `extra-${f.replace(/.*\//, "")}`), await r.arrayBuffer());

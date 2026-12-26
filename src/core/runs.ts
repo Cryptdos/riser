@@ -1,15 +1,18 @@
-/** The cables a takeoff needs: each device's back to its outstation, along a bus, or to the nearest of another type, by the containment drawn. */
-import { Network, shortWay } from "./containment";
-import { type CableRule, type DeviceType, type Item, type Project, type Pt, type Sheet, adopted, typeOf } from "./model";
+/** The cables a takeoff needs: each device's back to its outstation on its own, in a chain or a ring or a few to a radial, or to the nearest of another type, by the containment drawn. */
+import { Network, pairUp, shareOut } from "./containment";
+import { type CableRule, type DeviceType, type Item, type Project, type Pt, type LoopKind, type Sheet, adopted, shareOf, typeOf } from "./model";
 
 export interface Run {
   /** Its rule and its device, or a run drawn by hand. */
   key: string;
   sheetId: string;
   cableId: string;
+  /** The rule or the loop it's from: what an allowance of its own is kept under. */
+  ruleId?: string;
   itemId?: string;
   freeId?: string;
   fromId: string;
+  toId?: string;
   from: string;
   to: string;
   pts: Pt[];
@@ -19,7 +22,12 @@ export interface Run {
   on?: (string | undefined)[];
   /** Metres of it on containment. */
   onM?: number;
-  bus?: string;
+  /** The chain, ring or shared radial it's a part of, by name, and what tells it from any other. */
+  loop?: string;
+  loopId?: string;
+  as?: LoopKind;
+  /** The last of a ring, back to where it started. */
+  back?: boolean;
   /** Metres along the sheet; unset while the sheet has no scale. */
   routeM?: number;
   allowanceM: number;
@@ -87,9 +95,6 @@ export function resolver(p: Project) {
   return { all, byId, types, panels, risers, home, parent, panelOf, led };
 }
 
-/** A short way round all the devices from the outstation, square to the building. */
-export const busOrder = (start: Pt, items: Item[]): Item[] => shortWay(start, items, right);
-
 export interface Worked {
   runs: Run[];
   problems: RunProblem[];
@@ -118,32 +123,78 @@ function work(p: Project): Worked {
     nets.set(sheetId, n);
     return n.empty ? undefined : n;
   };
-  const add = (rule: CableRule, item: Item, from: Item, extraM: number, bus?: string) => {
-    const key = `${rule.id}:${item.id}`;
+  interface Leg {
+    ruleId: string;
+    cableId: string;
+    qty: number;
+    direct?: boolean;
+    loop?: { id: string; name: string; as: LoopKind };
+    /** What a shared radial goes on in, past the first. */
+    link?: string;
+    back?: boolean;
+  }
+  const add = (leg: Leg, from: Item, to: Item, allowanceM: number) => {
+    const key = `${leg.ruleId}:${leg.back ? `back-${from.id}` : to.id}`;
     const path = p.paths[key];
-    const drawn = !!path && path.from === from.id && path.to === item.id;
+    const drawn = !!path && path.from === from.id && path.to === to.id;
     // The ends follow their devices; what's between was drawn.
-    const way = drawn || rule.direct ? undefined : net(item.sheetId)?.way(from, item);
-    const pts = drawn ? [{ x: from.x, y: from.y }, ...path.pts.slice(1, -1), { x: item.x, y: item.y }] : (way?.pts ?? elbow(from, item));
-    const sheet = sheets.get(item.sheetId);
+    const way = drawn || leg.direct ? undefined : net(to.sheetId)?.way(from, to);
+    const pts = drawn ? [{ x: from.x, y: from.y }, ...path.pts.slice(1, -1), { x: to.x, y: to.y }] : (way?.pts ?? elbow(from, to));
+    const sheet = sheets.get(to.sheetId);
     const routeM = metres(pts, sheet);
     const onM = way && sheet?.scale ? way.on.reduce((s, r, i) => (r ? s + metres(pts.slice(i, i + 2), sheet)! : s), 0) : undefined;
-    const qty = Math.max(1, rule.qty || 1);
-    const allowanceM = (item.allow?.[rule.id] ?? rule.allowance ?? 0) + extraM;
+    const qty = Math.max(1, leg.qty || 1);
     runs.push({
-      key, sheetId: item.sheetId, cableId: rule.cableId, itemId: item.id, fromId: from.id, from: from.tag, to: item.tag, pts, drawn, ...(way ? { on: way.on } : {}), ...(onM === undefined ? {} : { onM }), ...(bus ? { bus } : {}),
-      ...(routeM === undefined ? {} : { routeM, totalM: (routeM + allowanceM) * qty }), allowanceM, qty,
+      key, sheetId: to.sheetId, cableId: leg.cableId, ruleId: leg.ruleId, ...(leg.back ? { back: true } : { itemId: to.id }), fromId: from.id, toId: to.id, from: from.tag, to: to.tag, pts, drawn, ...(way ? { on: way.on } : {}), ...(onM === undefined ? {} : { onM }),
+      ...(leg.loop ? { loop: leg.loop.name, loopId: leg.loop.id, as: leg.loop.as } : {}), ...(routeM === undefined ? {} : { routeM, totalM: (routeM + allowanceM) * qty }), allowanceM, qty,
     });
   };
+  /** In and out of each in turn, and for a ring home again. */
+  const round = (at: Item, order: { item: Item; leg: Leg; allowance: number }[], extraM: number) => {
+    let from = at;
+    order.forEach(({ item, leg, allowance }, i) => {
+      add(i && leg.link ? { ...leg, cableId: leg.link } : leg, from, item, (item.allow?.[leg.ruleId] ?? allowance) + (i ? 0 : extraM));
+      from = item;
+    });
+    const last = order.at(-1)!;
+    if (last.leg.loop!.as === "ring") add({ ...last.leg, back: true }, last.item, at, last.allowance + extraM);
+  };
+  const far = (sheetId: string, direct: boolean) => {
+    const n = direct ? undefined : net(sheetId);
+    return n ? (a: Pt, b: Pt) => n.cost(a, b) : right;
+  };
 
-  const buses = new Map<string, { home: Home; cableId: string; on: { item: Item; rule: CableRule }[] }>();
+  // Loops picked by hand come first: a device on one has no other cable of that kind.
+  const taken = new Set<string>();
+  for (const l of p.loops) {
+    const on = l.itemIds.flatMap((id) => R.byId.get(id) ?? []).filter((i, _, all) => i.sheetId === all[0]!.sheetId);
+    if (!on.length) continue;
+    const home = on.map((i) => R.home(i)).find((h) => h && !on.includes(h.at));
+    for (const i of on) taken.add(`${i.id}:${l.cableId}`);
+    if (!home) {
+      problems.push({ itemId: on[0]!.id, text: `${l.name}: no outstation or riser on its sheet to start from` });
+      continue;
+    }
+    const leg: Leg = { ruleId: l.id, cableId: l.cableId, qty: l.qty, loop: { id: l.id, name: l.name, as: l.as }, ...(l.as === "shared" && l.linkCableId ? { link: l.linkCableId } : {}) };
+    const [order] = shareOut(home.at, on, 1, far(home.at.sheetId, false), l.as === "ring");
+    round(home.at, order!.map((item) => ({ item, leg, allowance: l.allowance || 0 })), home.extraM);
+  }
+
+  const shared = new Map<string, { at: Item; extraM: number; cableId: string; as: LoopKind; on: { item: Item; rule: CableRule }[] }>();
   for (const item of R.all) {
     const type: DeviceType = R.types.get(item.typeId)!;
     for (const rule of type.cables) {
+      if (taken.has(`${item.id}:${rule.cableId}`)) continue;
+      const leg: Leg = { ruleId: rule.id, cableId: rule.cableId, qty: rule.qty, ...(rule.direct ? { direct: true } : {}) };
+      const allowance = item.allow?.[rule.id] ?? rule.allowance ?? 0;
+      const looped = rule.to === "bus" || rule.to === "ring" || rule.to === "shared";
       if (rule.to === "nearest") {
         const from = R.parent(item, rule);
-        if (from) add(rule, item, from, 0);
-        else problems.push({ itemId: item.id, text: `${item.tag}: no ${R.types.get(rule.targetTypeId ?? "")?.name || "device"} on its sheet to wire it to` });
+        // None on this sheet: on the outstation's floor, up or down the riser.
+        const up = from ? undefined : R.home(item);
+        if (up && R.risers.includes(up.at)) add(leg, up.at, item, allowance + up.extraM);
+        else if (!from) problems.push({ itemId: item.id, text: `${item.tag}: no ${R.types.get(rule.targetTypeId ?? "")?.name || "device"} on its sheet to wire it to` });
+        else add(leg, from, item, allowance);
         continue;
       }
       const home = R.home(item);
@@ -152,30 +203,34 @@ function work(p: Project): Worked {
         continue;
       }
       if (home.at.id === item.id) continue;
-      if (rule.to === "panel") add(rule, item, home.at, home.extraM);
-      else {
-        const k = `${home.at.id}:${rule.cableId}`;
-        const b = buses.get(k) ?? { home, cableId: rule.cableId, on: [] };
-        b.on.push({ item, rule });
-        buses.set(k, b);
-      }
+      if (looped) put(home.at, home.extraM, item, rule);
+      else add(leg, home.at, item, allowance + home.extraM);
     }
   }
-  const count = new Map<string, number>();
-  for (const b of buses.values()) {
-    const n = b.on.some((x) => x.rule.direct) ? undefined : net(b.home.at.sheetId);
-    const order = shortWay(b.home.at, b.on.map((x) => x.item), n ? (a, c) => n.cost(a, c) : right);
+  function put(at: Item, extraM: number, item: Item, rule: CableRule) {
+    const k = `${at.id}:${rule.cableId}:${rule.to}${rule.to === "shared" ? `:${shareOf(rule, p.cables.find((c) => c.id === rule.cableId))}` : ""}`;
+    const b = shared.get(k) ?? { at, extraM, cableId: rule.cableId, as: rule.to === "bus" ? "chain" as const : (rule.to as LoopKind), on: [] };
+    b.on.push({ item, rule });
+    shared.set(k, b);
+  }
+  const names = new Set(p.loops.map((l) => l.name));
+  for (const [k, b] of shared) {
     const ruleOf = new Map(b.on.map((x) => [x.item.id, x.rule]));
-    const max = p.cables.find((c) => c.id === b.cableId)?.busMax || order.length;
-    for (let i = 0; i < order.length; i += max) {
-      const n = (count.get(b.home.at.id) ?? 0) + 1;
-      count.set(b.home.at.id, n);
-      let at = b.home.at;
-      order.slice(i, i + max).forEach((item, j) => {
-        add(ruleOf.get(item.id)!, item, at, j ? 0 : b.home.extraM, `${b.home.at.tag} bus ${n}`);
-        at = item;
-      });
-    }
+    const most = p.cables.find((c) => c.id === b.cableId)?.busMax || Infinity;
+    const n = Math.max(...b.on.map((x) => x.rule.loops || 1), Math.ceil(b.on.length / most));
+    const [items, cost] = [b.on.map((x) => x.item), far(b.at.sheetId, b.on.some((x) => !!x.rule.direct))];
+    const kind = { ring: "ring", chain: "chain", shared: "radial" }[b.as];
+    const sets = b.as === "shared" ? pairUp(b.at, items, shareOf(b.on[0]!.rule, p.cables.find((c) => c.id === b.cableId)), cost) : shareOut(b.at, items, n, cost, b.as === "ring");
+    sets.forEach((order, i) => {
+      let no = 1;
+      while (names.has(`${b.at.tag} ${kind} ${no}`)) no++;
+      const name = `${b.at.tag} ${kind} ${no}`;
+      names.add(name);
+      round(b.at, order.map((item) => {
+        const rule = ruleOf.get(item.id)!;
+        return { item, allowance: rule.allowance ?? 0, leg: { ruleId: rule.id, cableId: rule.cableId, qty: rule.qty, ...(rule.direct ? { direct: true } : {}), loop: { id: `${k}:${i + 1}`, name, as: b.as }, ...(b.as === "shared" && rule.linkCableId ? { link: rule.linkCableId } : {}) } };
+      }), b.extraM);
+    });
   }
   for (const f of p.runs) {
     const routeM = metres(f.pts, sheets.get(f.sheetId));
@@ -225,28 +280,71 @@ export function routeLengths(p: Project, runs: Run[]): RouteLength[] {
   });
 }
 
+/** How many cables are pulled: a chain, a ring or a shared radial is one, however many devices it goes in and out of. */
+export const pulls = (runs: Run[]): number => new Set(runs.map((r) => r.loopId ?? r.key)).size;
+/** A chain, a ring or a shared radial as one thing: where it starts, what's on it, and its length. */
+export interface LoopTotal {
+  loopId: string;
+  name: string;
+  sheetId: string;
+  cableId: string;
+  as: LoopKind;
+  from: string;
+  units: number;
+  allowanceM: number;
+  /** Unset while its sheet has no scale. */
+  totalM?: number;
+}
+export function loopTotals(runs: Run[]): LoopTotal[] {
+  const out = new Map<string, LoopTotal>();
+  for (const r of runs) {
+    if (!r.loopId) continue;
+    const l = out.get(r.loopId) ?? { loopId: r.loopId, name: r.loop!, sheetId: r.sheetId, cableId: r.cableId, as: r.as!, from: r.from, units: 0, allowanceM: 0, totalM: 0 };
+    if (!r.back) l.units++;
+    l.allowanceM += r.allowanceM * r.qty;
+    if (r.totalM === undefined || l.totalM === undefined) delete l.totalM;
+    else l.totalM += r.totalM;
+    out.set(r.loopId, l);
+  }
+  return [...out.values()];
+}
+
 export interface CableTotal {
   cableId: string;
   name: string;
+  /** Cables pulled, a chain, ring or shared radial being one; and how many are chains or rings. */
   runs: number;
-  /** Runs on sheets with no scale, so not in the metres. */
+  loops: number;
+  /** Lengths on sheets with no scale, so not in the metres. */
   unscaled: number;
   netM: number;
+  /** Of that, how much is allowances. */
+  allowanceM: number;
   wastePct: number;
   /** With wastage, up to the next whole metre: what's priced. */
   orderM: number;
+  /** Drums that comes to, where the cable says what's on one. */
+  drums?: number;
 }
 const order = (netM: number, wastePct: number) => Math.ceil(netM * (1 + wastePct / 100) - 1e-9);
+export const cableWaste = (p: Project, c: { waste?: number } | undefined): number => c?.waste ?? p.rates.wastePct ?? 0;
 export function cableTotals(p: Project, runs: Run[]): CableTotal[] {
   return p.cables
     .map((c) => {
       const mine = runs.filter((r) => r.cableId === c.id);
       const netM = mine.reduce((s, r) => s + (r.totalM ?? 0), 0);
-      const wastePct = c.waste ?? p.rates.wastePct ?? 0;
-      return { cableId: c.id, name: c.name, runs: mine.length, unscaled: mine.filter((r) => r.totalM === undefined).length, netM, wastePct, orderM: order(netM, wastePct) };
+      const wastePct = cableWaste(p, c);
+      const orderM = order(netM, wastePct);
+      return {
+        cableId: c.id, name: c.name, runs: pulls(mine), loops: new Set(mine.flatMap((r) => (r.loopId && r.as !== "shared" ? [r.loopId] : []))).size, unscaled: mine.filter((r) => r.totalM === undefined).length, netM,
+        allowanceM: mine.reduce((s, r) => s + (r.totalM === undefined ? 0 : r.allowanceM * r.qty), 0), wastePct, orderM, ...(c.drum ? { drums: Math.ceil(orderM / c.drum) } : {}),
+      };
     })
     .filter((t) => t.runs);
 }
+/** What to order for each sheet: a floor's cable on its own. */
+export const orderBySheet = (p: Project, runs: Run[]): { sheetId: string; cables: CableTotal[] }[] => p.sheets.map((s) => ({ sheetId: s.id, cables: cableTotals(p, runs.filter((r) => r.sheetId === s.id)) })).filter((x) => x.cables.length);
+
 export interface ContainmentTotal {
   kindId: string;
   name: string;

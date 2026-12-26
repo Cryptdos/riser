@@ -14,12 +14,13 @@ From the computer Riser runs on, no key is needed. From another, turn network ac
 | `DELETE /api/projects/:id` | Moves it to the `Deleted` folder |
 | `POST /api/projects/:id/duplicate` | `{ name }` |
 | `GET /api/projects/:id/summary` | Worked out: counts, runs, cable and containment totals, points, estimate and checks |
-| `GET /api/projects/:id/csv/:list` | `takeoff`, `runs`, `containment`, `points`, `ferrule` or `estimate`; `?panel=<tag>` limits `ferrule` to one outstation |
-| `POST /api/projects/:id/bid` | The bid pack as a PDF, also kept in the project's `exports` folder; `?for=client` gives the client's quotation |
+| `GET /api/projects/:id/csv/:list` | `takeoff`, `runs`, `order`, `containment`, `points`, `ferrule` or `estimate`; `?panel=<tag>` limits `ferrule` to one outstation |
+| `POST /api/projects/:id/bid` | The bid pack as a PDF, also kept in the project's `exports` folder; `?for=client` gives the client's quotation, and `?preview` makes either without keeping it |
 | `POST /api/projects/:id/drawings?name=<file>` | The PDF as the body; returns its register entry, which goes in the project's `files` with a sheet for each page |
 | `GET /api/projects/:id/drawings/:file` | The PDF |
 | `PUT /api/projects/:id/drawings/:file/pages/:page` | A JPEG of a page of a locked PDF, for the bid pack |
-| `GET /api/projects/:id/events` | Server-sent events: `saved`, with the version, on connecting and at each save |
+| `GET /api/projects/:id/events` | Server-sent events: `riser`, with Riser's own version, on connecting; `saved`, with the project's version, on connecting and at each save; `closing` when Riser is about to stop |
+| `POST /api/quit` | Stops Riser, from its own computer only. Open pages save first; a 409 means one has changes it can't save |
 | `GET /api/paper` | `{ company, bid }`: your headed paper, and the terms, assumptions and exclusions new projects start with |
 | `PUT /api/paper` | Replaces it |
 | `POST /api/projects/:id/library` | New projects start with this one's types, cables, containment and rates |

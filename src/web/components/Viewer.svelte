@@ -7,8 +7,10 @@
   import { untrack } from "svelte";
   import { openPage, paint } from "../pdf";
   import { say } from "../ui.svelte";
+  import { scaleBar, scaleWords } from "../scalebar";
+  import Menu, { type MenuItem } from "./Menu.svelte";
 
-  let { e, sheet, left = 0, right = 0, onscale, onexample }: { e: Editor; sheet: Sheet; /** What floating panels cover of it. */ left?: number; right?: number; onscale: (a: Pt, b: Pt) => void; onexample: (r: Rect) => void } = $props();
+  let { e, sheet, left = 0, right = 0, raise = 0, onscale, onexample, onprops }: { e: Editor; sheet: Sheet; /** What floating panels cover of it. */ left?: number; right?: number; /** What's along its foot. */ raise?: number; onprops: () => void; onscale: (a: Pt, b: Pt) => void; onexample: (r: Rect) => void } = $props();
 
   let box: HTMLDivElement;
   let base: HTMLCanvasElement;
@@ -203,6 +205,7 @@
     const at = local(ev);
     const q = toSheet(at);
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    if (ev.button === 2) return;
     if (ev.button === 1 || space || (ev.button === 0 && e.tool === "select" && !ev.shiftKey && !(ev.target as Element).closest("[data-hit]"))) {
       drag = { kind: "pan", at, last: at, moved: false, key: "" };
       panning = true;
@@ -276,7 +279,7 @@
       e.edit((p) => {
         if (t) p.routes.find((x) => x.id === t.id)!.pts = now;
         else if (r!.freeId) p.runs.find((x) => x.id === r!.freeId)!.pts = now;
-        else p.paths[r!.key] = { from: r!.fromId, to: r!.itemId!, pts: now };
+        else p.paths[r!.key] = { from: r!.fromId, to: r!.toId!, pts: now };
       }, drag.key);
     }
     drag.last = q;
@@ -342,6 +345,66 @@
     const pt = lengthOf([...line, mouse]);
     return sheet.scale ? `${((pt * sheet.scale.mmPerPt) / 1000).toFixed(2)} m` : `${pt.toFixed(0)} pt, no scale set`;
   });
+  const bar = $derived(sheet.scale ? scaleBar(view.k, sheet.scale.mmPerPt) : undefined);
+
+  let menu = $state.raw<{ x: number; y: number; head: string; items: MenuItem[] } | null>(null);
+  /** The right button: what can be done with what's under it. */
+  function context(ev: MouseEvent) {
+    ev.preventDefault();
+    if (e.tool !== "select") {
+      if (line.length) line = [];
+      else e.tool = "select";
+      return;
+    }
+    const hit = (ev.target as Element).closest<SVGElement>("[data-hit]")?.dataset;
+    const show = (head: string, items: MenuItem[]) => (menu = { x: ev.clientX, y: ev.clientY, head, items });
+    const props: MenuItem = { label: "Properties", run: onprops, apart: true };
+    if (hit?.hit === "item") {
+      if (!picked.has(hit.id!)) e.pick({ items: [hit.id!] });
+      const on = p.items.filter((i) => e.picked.includes(i.id));
+      const t = types.get(on[0]!.typeId)!;
+      const waits = on.filter((i) => i.status === "suggested").map((i) => i.id);
+      const wired = on.filter((i) => i.status === "adopted" && types.get(i.typeId)?.kind === "device").map((i) => i.id);
+      const alike = items.filter((i) => i.typeId === t.id).map((i) => i.id);
+      const few = wired.length < 2 ? "Pick two or more: Shift and drag a box round them, or Ctrl and click" : undefined;
+      return show(on.length === 1 ? label(on[0]!) : `${on.length} picked`, [
+        ...(waits.length ? [{ label: `Adopt ${waits.length === 1 ? "it" : waits.length}`, sub: "A", run: () => e.answer(waits, true) }, { label: "Reject", sub: "R", run: () => { e.answer(waits, false); e.picked = []; } }] : []),
+        { label: "Ring them on one cable", run: () => e.loop(wired, "ring"), ...(few ? { off: few } : {}) },
+        { label: "Daisy chain them", run: () => e.loop(wired, "chain"), ...(few ? { off: few } : {}) },
+        { label: "Share one radial", run: () => e.loop(wired, "shared"), ...(few ? { off: few } : {}) },
+        { label: `Pick every ${t.name || t.code} here`, sub: String(alike.length), apart: true, run: () => e.pick({ items: alike }) },
+        { label: "Its type…", run: () => { e.pick({ type: t.id }); onprops(); } },
+        props,
+        { label: on.length === 1 ? "Delete" : `Delete ${on.length}`, sub: "Del", danger: true, run: () => e.removeItems(e.picked) },
+      ]);
+    }
+    if (hit?.hit === "run") {
+      const r = runs.find((r) => r.key === hit.id)!;
+      e.pick({ run: r.key });
+      const on = e.runs.runs.filter((x) => r.loopId && x.loopId === r.loopId && x.itemId).map((x) => x.itemId!);
+      return show(r.loop ?? `${r.from}${r.to ? ` to ${r.to}` : ""}`, [
+        ...(r.loopId ? [{ label: `Pick the ${on.length} on it`, run: () => e.pick({ items: on }) }] : []),
+        ...(r.drawn && !r.freeId ? [{ label: "Undo its bends", run: () => e.edit((p) => delete p.paths[r.key]) }] : []),
+        ...(r.freeId ? [{ label: "Delete", sub: "Del", danger: true, run: () => { e.edit((p) => (p.runs = p.runs.filter((x) => x.id !== r.freeId))); e.runKey = ""; } }] : []),
+        props,
+      ]);
+    }
+    if (hit?.hit === "route") {
+      e.pick({ route: hit.id! });
+      return show(route?.name || "Containment", [{ label: "Delete", sub: "Del", danger: true, run: () => e.edit((p) => (p.routes = p.routes.filter((x) => x.id !== hit.id))) }, props]);
+    }
+    const here = e.type;
+    const at = toSheet(local(ev));
+    show("", [
+      { label: "Fit the sheet", sub: "F", run: fit },
+      ...(here ? [{ label: `Place a ${here.name || here.code} here`, run: () => e.place(here.id, at.x, at.y) }] : []),
+      { label: "Set scale", sub: "C", apart: true, run: () => (e.tool = "scale") },
+      { label: "Measure", sub: "M", run: () => (e.tool = "measure") },
+      { label: "Draw containment", sub: "T", run: () => (e.tool = "tray") },
+      { label: "Draw a run", sub: "L", run: () => (e.tool = "run") },
+      { label: "Sheet properties", apart: true, run: () => { e.pick(); onprops(); } },
+    ]);
+  }
   const label = (i: Item) => i.tag || types.get(i.typeId)!.name;
 </script>
 
@@ -360,7 +423,7 @@
   onpointerleave={() => (e.pointer = null)}
   ondblclick={() => finish()}
   onauxclick={(ev) => ev.preventDefault()}
-  oncontextmenu={(ev) => ev.preventDefault()}
+  oncontextmenu={context}
 >
   <canvas bind:this={base} class="sheet" style:transform="translate({view.x}px, {view.y}px) scale({view.k / baseK})" style:visibility={drawing ? "hidden" : "visible"}></canvas>
   {#if detail}<div class="detail" style:transform="translate({view.x + detail.x * view.k}px, {view.y + detail.y * view.k}px) scale({view.k / detail.k})" use:put={detail.c}></div>{/if}
@@ -374,7 +437,7 @@
       {/each}
       {#each runs as r (r.key)}
         {@const c = cables.get(r.cableId)?.colour ?? "#555"}
-        <path d={path(r.pts)} stroke={c} class="run" class:on={r.key === e.runKey} />
+        <path d={path(r.pts)} stroke={c} class="run" class:on={r.key === e.runKey} class:with={!!run?.loopId && r.loopId === run.loopId} />
         <path d={path(r.pts)} class="hit" data-hit="run" data-id={r.key} />
       {/each}
       {#each items as i (i.id)}
@@ -405,12 +468,16 @@
       {#if band}<rect class="band" x={band.x} y={band.y} width={band.w} height={band.h} />{/if}
     </g>
   </svg>
+  <button class="scale" class:unset={!sheet.scale} style:left="{left + 14}px" style:bottom="{raise + 10}px" title={sheet.scale ? "This sheet's scale. Click to see or change it" : "Nothing on this sheet can be measured until its scale is set"} onpointerdown={(ev) => ev.stopPropagation()} onclick={() => { if (sheet.scale) { e.pick(); onprops(); } else e.tool = "scale"; }}>
+    {#if bar}<span class="bar" style:width="{bar.px}px" data-m={bar.m}><i></i><i></i><i></i><i></i></span><b>{bar.m} m</b>{/if}<span class:warn={sheet.scale?.source !== "measured"}>{scaleWords(sheet)}</span>
+  </button>
   {#if real && mouse}<div class="length" style:left="{mouse.x * view.k + view.x + 14}px" style:top="{mouse.y * view.k + view.y + 14}px">{real}</div>{/if}
 </div>
+{#if menu}<Menu {...menu} onclose={() => (menu = null)} />{/if}
 
 <style>
   .viewer { position: relative; overflow: hidden; height: 100%; background: var(--desk); touch-action: none; cursor: default; user-select: none; }
-  .viewer.cross { cursor: crosshair; }
+  .viewer.cross { cursor: var(--draw-cursor), crosshair; }
   .viewer.panning { cursor: grabbing; }
   .sheet, .detail { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
   .sheet { box-shadow: 0 0 30px var(--shadow); }
@@ -424,6 +491,7 @@
   .draft.tray { stroke-width: 9; opacity: 0.45; }
   .snap { fill: #1e6ee6; stroke: #fff; pointer-events: none; }
   .run { fill: none; stroke-width: 1.6; opacity: 0.75; pointer-events: none; }
+  .run.with { stroke-width: 3; opacity: 1; }
   .run.on { stroke-width: 4; opacity: 1; }
   .hit { fill: none; stroke: transparent; stroke-width: 11; pointer-events: stroke; cursor: pointer; }
   .cross .hit, .cross .item { pointer-events: none; }
@@ -438,5 +506,11 @@
   .mid { fill: #1e6ee6; stroke: #fff; cursor: copy; }
   .draft { fill: none; stroke: #1e6ee6; stroke-width: 2; pointer-events: none; }
   .band { fill: #1e6ee6; fill-opacity: 0.12; stroke: #1e6ee6; pointer-events: none; }
+  .scale { position: absolute; z-index: 5; display: flex; align-items: center; gap: 7px; padding: 4px 9px; background: var(--panel); border: 1px solid var(--line-strong); border-radius: 5px; box-shadow: 0 2px 8px var(--shadow); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .scale.unset { border-color: var(--warn); }
+  .scale .warn { color: var(--warn); }
+  .scale .bar { display: flex; height: 7px; border: 1px solid var(--text); background: var(--field); box-sizing: content-box; }
+  .scale .bar i { flex: 1; }
+  .scale .bar i:nth-child(odd) { background: var(--text); }
   .length { position: absolute; padding: 2px 7px; border-radius: 4px; background: #222633; color: #fff; font-size: 12.5px; pointer-events: none; font-variant-numeric: tabular-nums; }
 </style>

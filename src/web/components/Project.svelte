@@ -6,11 +6,13 @@
   import { at, downloadFrom, send } from "../api";
   import { KEYS, TOOLS } from "../tools";
   import { say, trying } from "../ui.svelte";
+  import { scaleWords } from "../scalebar";
   import Bid from "./Bid.svelte";
   import CheckWindow from "./CheckWindow.svelte";
   import Drawings from "./Drawings.svelte";
   import Estimate from "./Estimate.svelte";
   import Icon from "./Icon.svelte";
+  import PagePicker from "./PagePicker.svelte";
   import LabelButton from "./LabelButton.svelte";
   import Points from "./Points.svelte";
   import Properties from "./Properties.svelte";
@@ -64,7 +66,7 @@
     const files = pdfs(ev.dataTransfer?.files);
     if (files.length && !e.busy) void e.addPdfs(files);
   }
-  const csvs: Partial<Record<Tab, [string, string][]>> = { takeoff: [["takeoff", "Takeoff"]], runs: [["runs", "Cables"], ["containment", "Containment"]], points: [["points", "Points"], ["ferrule", "Points for Ferrule"]], estimate: [["estimate", "Estimate"]] };
+  const csvs: Partial<Record<Tab, [string, string][]>> = { takeoff: [["takeoff", "Takeoff"]], runs: [["runs", "Cables"], ["order", "To order"], ["containment", "Containment"]], points: [["points", "Points"], ["ferrule", "Points for Ferrule"]], estimate: [["estimate", "Estimate"]] };
   const get = (what: string) => trying(async () => { await e.flush(); await downloadFrom(at(e.id, `/csv/${what}`)); });
 
   const foot = $derived.by((): [string, [string, string][]] => {
@@ -148,11 +150,13 @@
     <span class="st">{picked} picked</span>
     {#if drawn && place}<span class="st">Pointer at {place}</span>{/if}
     {#if e.sheet && e.tab !== "bid"}<span class="st" title={sheetName(e.sheet)}>Sheet {e.project.sheets.indexOf(e.sheet) + 1} / {e.project.sheets.length}</span>{/if}
+    {#if drawn && e.sheet}<button class="st scale" class:unset={e.sheet.scale?.source !== "measured"} title="This sheet's scale. Click to see or change it" onclick={() => { e.pick(); showProps = true; }}>{scaleWords(e.sheet)}</button>{/if}
     {#if drawn && e.sheet}<span class="st">{Math.round(e.zoom * 100)}%</span>{/if}
     <span class="st" class:good={!bad && e.saving === "saved" && e.savedAt} class:bad>{saved}</span>
   </footer>
 </div>
 {#if checksOpen}<CheckWindow {e} onclose={() => (checksOpen = false)} oncompany={() => (settings = "company")} />{/if}
+{#if e.asking}<PagePicker name={e.asking.name} sizes={e.asking.sizes} guess={e.asking.guess} onpick={e.asking.ok} />{/if}
 {#if settings}<Settings start={settings} onlibrary={library} onclose={() => { settings = ""; void e.loadCompany(); }} />{/if}
 
 <style>
@@ -185,5 +189,8 @@
   .hints > b { color: var(--text); }
   .k { font-weight: 600; color: var(--text); }
   .st { padding: 0 11px; border-left: 1px solid var(--line); line-height: 16px; font-variant-numeric: tabular-nums; }
+  .st.scale { border-width: 0 0 0 1px; border-radius: 0; background: none; font-size: 12px; color: inherit; }
+  .st.scale:hover { background: var(--hover); }
+  .st.scale.unset { color: var(--warn); }
   .good { color: var(--good); }
 </style>

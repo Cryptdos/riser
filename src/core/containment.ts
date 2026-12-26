@@ -228,33 +228,134 @@ export class Network {
   }
 }
 
-/** The order a bus takes: nearest next as the cable goes, then untangled. */
-export function shortWay(start: Pt, items: Item[], far: (a: Pt, b: Pt) => number): Item[] {
-  const places: Pt[] = [start, ...items];
-  const d = places.map((a) => places.map((b) => (a === b ? 0 : far(a, b))));
-  const left = new Set(items.keys());
+/** The order that takes the least cable in and out of every device from where it starts; closed, it comes back there. */
+function tour(d: number[][], on: number[], closed: boolean): { order: number[]; cost: number } {
+  const left = new Set(on);
   const out: number[] = [];
   let at = 0;
   while (left.size) {
     let n = -1;
-    for (const i of left) if (n < 0 || d[at]![i + 1]! < d[at]![n + 1]!) n = i;
+    for (const i of left) if (n < 0 || d[at]![i]! < d[at]![n]!) n = i;
     left.delete(n);
-    out.push(n + 1);
-    at = n + 1;
+    out.push(n);
+    at = n;
   }
+  const N = out.length;
   const node = (i: number) => (i < 0 ? 0 : out[i]!);
+  // Past the last, a ring goes back to the start; a bus just ends.
+  const leg = (a: number, i: number) => (i < N ? d[a]![out[i]!]! : closed ? d[a]![0]! : 0);
   for (let pass = 0, better = true; better && pass < 40; pass++) {
     better = false;
-    for (let i = 0; i < out.length - 1; i++)
-      for (let j = i + 1; j < out.length; j++) {
-        const more = j + 1 < out.length;
-        const now = d[node(i - 1)]![out[i]!]! + (more ? d[out[j]!]![out[j + 1]!]! : 0);
-        const then = d[node(i - 1)]![out[j]!]! + (more ? d[out[i]!]![out[j + 1]!]! : 0);
+    // Untangle: a stretch turned round.
+    for (let i = 0; i < N - 1; i++)
+      for (let j = i + 1; j < N; j++) {
+        const now = d[node(i - 1)]![out[i]!]! + leg(out[j]!, j + 1);
+        const then = d[node(i - 1)]![out[j]!]! + leg(out[i]!, j + 1);
         if (then < now - 1e-6) {
           out.splice(i, j - i + 1, ...out.slice(i, j + 1).reverse());
           better = true;
         }
       }
+    // Move one, or a few together, to between two others.
+    if (N > 150) continue;
+    for (let len = 1; len <= 3; len++)
+      for (let i = 0; i + len <= N; i++) {
+        const [a, b] = [out[i]!, out[i + len - 1]!];
+        const before = node(i - 1);
+        const saved = d[before]![a]! + leg(b, i + len) - (i + len < N || closed ? leg(before, i + len) : 0);
+        let best = 1e-6;
+        let to: { j: number; turn: boolean } | undefined;
+        const rest = [...out.slice(0, i), ...out.slice(i + len)];
+        for (let j = 0; j <= rest.length; j++) {
+          if (j === i) continue;
+          const p = j ? rest[j - 1]! : 0;
+          const last = j === rest.length;
+          const q = last ? 0 : rest[j]!;
+          for (const turn of [false, true]) {
+            const [s, e] = turn ? [b, a] : [a, b];
+            const added = d[p]![s]! + (last && !closed ? 0 : d[e]![q]! - d[p]![q]!);
+            if (saved - added > best) [best, to] = [saved - added, { j, turn }];
+          }
+        }
+        if (to) {
+          const seg = out.slice(i, i + len);
+          rest.splice(to.j, 0, ...(to.turn ? seg.reverse() : seg));
+          out.splice(0, N, ...rest);
+          better = true;
+        }
+      }
   }
-  return out.map((n) => items[n - 1]!);
+  return { order: out, cost: out.reduce((s, n, i) => s + d[node(i - 1)]![n]!, 0) + (closed && N ? d[out[N - 1]!]![0]! : 0) };
+}
+/** Devices put a few to a radial, each near the next, wherever a link is less cable than another run from the start. */
+export function pairUp(start: Pt, items: Item[], most: number, far: (a: Pt, b: Pt) => number): Item[][] {
+  const places: Pt[] = [start, ...items];
+  const d = places.map((a) => places.map((b) => (a === b ? 0 : far(a, b))));
+  for (let i = 0; i < d.length; i++) for (let j = 0; j < i; j++) d[i]![j] = d[j]![i] = Math.min(d[i]![j]!, d[j]![i]!);
+  let groups = items.map((_, i) => tour(d, [i + 1], false));
+  while (groups.length > 1) {
+    let best: { a: number; b: number; as: (typeof groups)[number]; saved: number } | undefined;
+    for (let a = 0; a < groups.length; a++)
+      for (let b = a + 1; b < groups.length; b++) {
+        const [x, y] = [groups[a]!, groups[b]!];
+        if (x.order.length + y.order.length > most) continue;
+        const as = tour(d, [...x.order, ...y.order], false);
+        const saved = x.cost + y.cost - as.cost;
+        if (saved > (best?.saved ?? 1e-6)) best = { a, b, as, saved };
+      }
+    if (!best) break;
+    groups[best.a] = best.as;
+    groups.splice(best.b, 1);
+  }
+  // Pairing the closest first can leave poor ones at the end: swap or move any where that's less in all.
+  for (let pass = 0, better = true; better && pass < 20; pass++) {
+    better = false;
+    for (let a = 0; a < groups.length; a++)
+      for (let b = a + 1; b < groups.length; b++)
+        for (const x of [...groups[a]!.order, 0])
+          for (const y of [...groups[b]!.order, 0]) {
+            const [A, B] = [groups[a]!, groups[b]!];
+            if (x === y || (x && !A.order.includes(x)) || (y && !B.order.includes(y))) continue;
+            const one = [...A.order.filter((i) => i !== x), ...(y ? [y] : [])];
+            const two = [...B.order.filter((i) => i !== y), ...(x ? [x] : [])];
+            if (one.length > most || two.length > most) continue;
+            const [p, q] = [tour(d, one, false), tour(d, two, false)];
+            if (p.cost + q.cost < A.cost + B.cost - 1e-6) {
+              [groups[a], groups[b]] = [p, q];
+              better = true;
+            }
+          }
+    groups = groups.filter((g) => g.order.length);
+  }
+  return groups.map((g) => g.order.map((i) => items[i - 1]!));
+}
+/** Devices shared between a number of rings or buses from one place, near enough alike in size, for the least cable. */
+export function shareOut(start: Pt, items: Item[], n: number, far: (a: Pt, b: Pt) => number, closed: boolean): Item[][] {
+  if (!items.length) return [];
+  const places: Pt[] = [start, ...items];
+  const d = places.map((a) => places.map((b) => (a === b ? 0 : far(a, b))));
+  // The way there and back can come out a hair apart.
+  for (let i = 0; i < d.length; i++) for (let j = 0; j < i; j++) d[i]![j] = d[j]![i] = Math.min(d[i]![j]!, d[j]![i]!);
+  const all = [...items.keys()].map((i) => i + 1);
+  const loops = Math.max(1, Math.min(n, items.length));
+  const round = tour(d, all, loops > 1 || closed);
+  let best = [round.order];
+  if (loops > 1) {
+    // One ring round everything, cut into as many: from each place it could be cut, the least of them.
+    const N = all.length;
+    const sizes = Array.from({ length: loops }, (_, i) => Math.floor(((i + 1) * N) / loops) - Math.floor((i * N) / loops));
+    const step = Math.max(1, Math.ceil(Math.ceil(N / loops) / 24));
+    let least = Infinity;
+    for (let from = 0; from < Math.ceil(N / loops); from += step) {
+      const turned = [...round.order.slice(from), ...round.order.slice(0, from)];
+      let at = 0;
+      const cut = sizes.map((k) => tour(d, turned.slice(at, (at += k)), closed));
+      const cost = cut.reduce((s, c) => s + c.cost, 0);
+      if (cost < least - 1e-6) {
+        least = cost;
+        best = cut.map((c) => c.order);
+      }
+    }
+  }
+  return best.map((o) => o.map((i) => items[i - 1]!));
 }

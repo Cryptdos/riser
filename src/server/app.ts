@@ -4,10 +4,10 @@ import { streamSSE } from "hono/streaming";
 import { existsSync } from "node:fs";
 import { bidPack, quotation } from "../core/bidpdf";
 import { checks } from "../core/checks";
-import { estimate, containmentCsv, estimateCsv, runsCsv, takeoffCsv } from "../core/estimate";
+import { estimate, containmentCsv, estimateCsv, orderCsv, runsCsv, takeoffCsv } from "../core/estimate";
 import { type Project, RiserError } from "../core/model";
 import { ferruleCsv, pointRows, pointsCsv } from "../core/points";
-import { cableTotals, computeRuns, containmentTotals } from "../core/runs";
+import { cableTotals, computeRuns, containmentTotals, loopTotals, orderBySheet } from "../core/runs";
 import { type ConfigFile, givenKey, isLocal, newKey, sameKey, trustedOrigin } from "./access";
 import type { AssetSource } from "./assets";
 import { type Library, type Storage, slug } from "./storage";
@@ -40,6 +40,18 @@ export function createApp(o: AppOptions) {
     console.error(e);
     return c.json({ error: "Something went wrong in Riser: its window has the details" }, 500);
   });
+  // What's being answered now: a save under way is finished before Riser closes.
+  let busy = 0;
+  app.use(async (_, next) => {
+    busy++;
+    try {
+      await next();
+    } finally {
+      busy--;
+    }
+  });
+  /** The pages open on a project, each told when Riser is closing, and what they said. */
+  const pages = new Map<string, { id: string; close: () => void; said?: boolean }>();
   const local = (c: { env: Env["Bindings"] }) => isLocal(c.env?.address);
   app.use(async (c, next) => {
     if (!trustedOrigin(c.req.raw, o.network, o.names())) return c.json({ error: "Not from here" }, 403);
@@ -80,10 +92,23 @@ export function createApp(o: AppOptions) {
     await o.config.save({ network: network === true, key });
     return c.json({ network: network === true, key, restart: (network === true) !== o.network });
   });
-  app.post("/api/quit", (c) => {
+  // Closing: every open page saves first. One that can't, having clashed with another's changes, keeps Riser open.
+  app.post("/api/quit", async (c) => {
     ownComputer(c);
+    for (const p of pages.values()) {
+      delete p.said;
+      p.close();
+    }
+    for (const until = Date.now() + 5000; Date.now() < until; await new Promise((r) => setTimeout(r, 50))) if (busy <= 1 && [...pages.values()].every((p) => p.said !== undefined)) break;
+    const stuck = [...pages.values()].find((p) => p.said === false);
+    if (stuck) throw new RiserError(`${(await storage.load(stuck.id)).project.name} has changes that aren't saved. See to them in its page first`, 409);
     setTimeout(() => o.quit?.(), 200);
     return c.json({ ok: true });
+  });
+  app.post("/api/pages/:page", async (c) => {
+    const p = pages.get(c.req.param("page"));
+    if (p) p.said = (await body(c)).saved === true;
+    return c.json({ ok: !!p });
   });
 
   // The company the bids are from, for every project.
@@ -128,11 +153,15 @@ export function createApp(o: AppOptions) {
     const id = c.req.param("id");
     return streamSSE(c, async (s) => {
       const stop = storage.watch(id, (v) => void s.writeSSE({ event: "saved", data: v }));
+      const page = crypto.randomUUID();
+      pages.set(page, { id, close: () => void s.writeSSE({ event: "closing", data: page }) });
       let on = true;
       s.onAbort(() => {
         on = false;
         stop();
+        pages.delete(page);
       });
+      await s.writeSSE({ event: "riser", data: o.version });
       await s.writeSSE({ event: "saved", data: (await storage.load(id)).version });
       while (on) {
         await s.sleep(25_000);
@@ -159,9 +188,9 @@ export function createApp(o: AppOptions) {
     const { project: p } = await storage.load(c.req.param("id"));
     const { runs, problems } = computeRuns(p);
     const types = p.types.map((t) => ({ id: t.id, name: t.name, code: t.code, adopted: p.items.filter((i) => i.typeId === t.id && i.status === "adopted").length, suggested: p.items.filter((i) => i.typeId === t.id && i.status === "suggested").length }));
-    return c.json({ name: p.name, types, cables: cableTotals(p, runs), containment: containmentTotals(p), runs, problems, points: pointRows(p), estimate: estimate(p), checks: checks(p, (await o.library.paper()).company) });
+    return c.json({ name: p.name, types, cables: cableTotals(p, runs), loops: loopTotals(runs), order: orderBySheet(p, runs), containment: containmentTotals(p), runs, problems, points: pointRows(p), estimate: estimate(p), checks: checks(p, (await o.library.paper()).company) });
   });
-  const csvs: Record<string, [string, (p: Project, q?: string) => string]> = { takeoff: ["Takeoff", takeoffCsv], runs: ["Cable schedule", runsCsv], containment: ["Containment schedule", containmentCsv], points: ["Points list", pointsCsv], ferrule: ["Ferrule points", ferruleCsv], estimate: ["Estimate", estimateCsv] };
+  const csvs: Record<string, [string, (p: Project, q?: string) => string]> = { takeoff: ["Takeoff", takeoffCsv], runs: ["Cable schedule", runsCsv], order: ["Cable to order", orderCsv], containment: ["Containment schedule", containmentCsv], points: ["Points list", pointsCsv], ferrule: ["Ferrule points", ferruleCsv], estimate: ["Estimate", estimateCsv] };
   app.get("/api/projects/:id/csv/:what", async (c) => {
     const csv = Object.hasOwn(csvs, c.req.param("what")) ? csvs[c.req.param("what")] : undefined;
     if (!csv) throw new RiserError("No such list", 404);
@@ -182,6 +211,8 @@ export function createApp(o: AppOptions) {
       },
     });
     const name = `${slug([project.number, project.name, project.bid.issue].filter(Boolean).join(" "))} ${client ? "Quotation" : "Bid pack"}.pdf`;
+    // Only looked at: nothing is kept until it's exported.
+    if (c.req.query("preview") !== undefined) return new Response(bytes as Uint8Array<ArrayBuffer>, { headers: { "content-type": "application/pdf", "cache-control": "no-store" } });
     try {
       await storage.export(id, name, bytes);
     } catch {

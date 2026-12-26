@@ -1,7 +1,7 @@
 <script lang="ts">
   /** The drawing, with its browser and properties over it and a grid under it: Takeoff's items, or Runs' cables. */
   import type { Editor } from "../editor.svelte";
-  import type { Pt, Rect } from "../../core/model";
+  import { type Pt, type Rect, ratioOf, sheetName, shortSpan } from "../../core/model";
   import { places, say } from "../ui.svelte";
   import Browser from "./Browser.svelte";
   import FloatBox from "./FloatBox.svelte";
@@ -22,16 +22,25 @@
   let scaling = $state.raw<{ a: Pt; b: Pt } | null>(null);
   let metres = $state("");
   const real = $derived(Number(metres.replace(/,/g, "")) * 1000);
+  /** What it would make the scale, and what's worth a second look before it's set. */
+  const would = $derived.by(() => {
+    if (!scaling) return undefined;
+    const pt = Math.hypot(scaling.a.x - scaling.b.x, scaling.a.y - scaling.b.y);
+    const stated = Number(/1:(\d+)/.exec(e.sheet?.statedScale ?? "")?.[1]) || undefined;
+    const is = real > 0 ? real / pt / (25.4 / 72) : undefined;
+    return { is: real > 0 ? ratioOf(real / pt) : "", stated, atStated: stated && (pt * 25.4 * stated) / 72 / 1000, off: is && stated ? is / stated - 1 : 0, short: shortSpan((pt * 25.4) / 72) };
+  });
   function setScale(ev: Event) {
     ev.preventDefault();
     if (!(real > 0) || !scaling) return;
     const { a, b } = scaling;
-    e.editSheet(e.sheetId, (s) => (s.scale = { mmPerPt: real / Math.hypot(a.x - b.x, a.y - b.y), source: "measured", a, b, mm: real }));
+    const mmPerPt = real / Math.hypot(a.x - b.x, a.y - b.y);
+    e.editSheet(e.sheetId, (s) => (s.scale = { mmPerPt, source: "measured", a, b, mm: real }));
+    say(`Scale set: ${sheetName(e.sheet!)} is 1:${ratioOf(mmPerPt)}`, "good");
     scaling = null;
     metres = "";
     e.tool = "select";
     e.pick();
-    say("Scale set", "good");
   }
   async function example(r: Rect) {
     e.tool = "select";
@@ -64,6 +73,7 @@
     }
   }
   const sure = $derived(e.waiting.filter((i) => !i.flags?.length));
+  const everywhere = $derived(p.items.filter((i) => i.status === "suggested" && !i.flags?.length && (!e.typeId || i.typeId === e.typeId)));
 
   function key(ev: KeyboardEvent) {
     if (ev.target instanceof HTMLElement && ev.target.matches("input, textarea, select, [role=grid], dialog *")) return;
@@ -118,7 +128,7 @@
 
 <div class="bench" bind:this={box}>
   <div class="stage">
-    {#if e.sheet}<Viewer bind:this={viewer} {e} sheet={e.sheet} left={browserW} right={props ? 326 : 0} onscale={(a, b) => (scaling = { a, b })} onexample={example} />
+    {#if e.sheet}<Viewer bind:this={viewer} {e} sheet={e.sheet} left={browserW} right={props ? 326 : 0} raise={e.waiting.length && e.tab === "takeoff" ? 46 : 0} onprops={() => (props = true)} onscale={(a, b) => (scaling = { a, b })} onexample={example} />
     {:else}<div class="none"><p>Add this project's drawings to start.</p><button class="primary" onclick={onadd}>+ PDFs…</button></div>{/if}
     <Browser {e} bind:width={browserW} {onadd} />
     {#if props}<Properties {e} onclose={() => (props = false)} />{/if}
@@ -132,6 +142,7 @@
         {/if}
         <span class="grow"></span>
         {#if sure.length}<button class="small" title="Those with nothing flagged" onclick={() => { e.answer(sure.map((i) => i.id), true); e.picked = []; }}>Adopt {sure.length === e.waiting.length ? `all ${sure.length}` : `the ${sure.length} unflagged`}</button>{/if}
+        {#if everywhere.length > sure.length}<button class="small" title="Those with nothing flagged, on every sheet of the project" onclick={() => { e.answer(everywhere.map((i) => i.id), true); e.picked = []; }}>Adopt {everywhere.length} on every sheet</button>{/if}
         <button class="small" onclick={() => { e.answer(e.waiting.map((i) => i.id), false); e.picked = []; }}>Reject {e.waiting.length === sure.length ? "all" : "the rest"}</button>
       </div>
     {/if}
@@ -147,7 +158,9 @@
     <form onsubmit={setScale}>
       <b>How long is that really?</b>
       <div class="row"><!-- svelte-ignore a11y_autofocus --><input bind:value={metres} autofocus inputmode="decimal" aria-label="Metres" style="width: 120px" /> metres</div>
-      <p class="muted">The longer the dimension, the closer every run.</p>
+      {#if would?.is}<p>That makes this sheet <b>1:{would.is}</b>.</p>{/if}
+      {#if would && Math.abs(would.off) > 0.03}<p class="note warn">The title block says 1:{would.stated}, where this would be {would.atStated!.toFixed(2)} m. Set this way, every run is {Math.abs(would.off * 100).toFixed(0)}% {would.off < 0 ? "shorter" : "longer"}.</p>{/if}
+      {#if would?.short}<p class="note warn">{would.short}</p>{:else if !would?.is}<p class="muted">The longer the dimension, the closer every run.</p>{/if}
       <div class="row"><button class="primary" disabled={!(real > 0)}>Set scale</button><button type="button" onclick={() => (scaling = null)}>Cancel</button></div>
     </form>
   </FloatBox>
