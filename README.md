@@ -4,7 +4,7 @@ A small takeoff tool for building services controls: count devices off PDF drawi
 
 ## Run it
 
-Put `riser.exe` in a folder of its own and double-click it. It opens in your browser. Close its window, or use **Settings > Close Riser**, to stop it. Projects are kept in a `projects` folder beside the program: a folder each, with the drawings inside, so a project can be copied, zipped or backed up as it is.
+Put `riser.exe` in a folder of its own and double-click it. It opens in your browser. Close its window, or use **Settings > Quit Riser**, to stop it. Projects are kept in a `projects` folder beside the program: a folder each, with the drawings inside, so a project can be copied, zipped or backed up as it is.
 
 The program isn't signed, so Windows may ask before running it the first time.
 
